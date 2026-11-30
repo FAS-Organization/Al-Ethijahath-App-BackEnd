@@ -13,7 +13,11 @@ from django.utils import timezone
 from customer import decisions, ledger, rentals, schedule
 from . import models as m
 from . import dispatch, operations, publication
-from .portal_admin import scoped
+from .portal_admin import (
+    inspection_replacement_notice,
+    scoped,
+    with_inspection_replacement,
+)
 from .staff_files import link
 
 
@@ -275,7 +279,26 @@ def workflow(request, task, pk):
     model, permission, title, form_class, view, kwargs = TASKS[task]
     if not request.user.has_perm("web." + permission):
         raise PermissionDenied()
-    obj = get_object_or_404(scoped(model.objects.all(), request.user), pk=pk)
+    queryset = scoped(model.objects.all(), request.user)
+    if task == "inspection-tablet":
+        queryset = with_inspection_replacement(queryset, request.user)
+
+    obj = get_object_or_404(queryset, pk=pk)
+
+    if task == "inspection-tablet":
+        notice = inspection_replacement_notice(obj)
+        if notice is not None:
+            return render(
+                request,
+                "admin/portal_operation.html",
+                {
+                    **admin.site.each_context(request),
+                    "title": "Inspection report replaced",
+                    "object": obj,
+                    "replacement_notice": notice,
+                },
+            )
+
     initial = {"version": getattr(obj, "version", None)}
     form = form_class(
         request.POST if request.method == "POST" else None,

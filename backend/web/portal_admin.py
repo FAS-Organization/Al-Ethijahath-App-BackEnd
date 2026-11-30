@@ -1,9 +1,9 @@
 from django.contrib import admin
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.urls import reverse
-from django.utils.html import format_html_join
+from django.utils.html import format_html, format_html_join
 
 from . import models as m
 
@@ -193,8 +193,85 @@ class WorkflowAdmin(ScopedAdmin):
         )
 
 
+def with_inspection_replacement(queryset, user):
+    visible_reports = scoped(m.InspectionReport.objects.all(), user)
+    return queryset.select_related("next_version").annotate(
+        can_view_replacement=Exists(
+            visible_reports.filter(previous_version_id=OuterRef("pk"))
+        )
+    )
+
+
+def inspection_replacement_notice(report):
+    if (
+        report.status != m.DocumentStatus.PENDING
+        or report.purpose != m.InspectionReport.Purpose.CUSTOMER
+    ):
+        return None
+
+    replacement = getattr(report, "next_version", None)
+    if (
+        replacement is None
+        or replacement.job_equipment_id != report.job_equipment_id
+        or replacement.purpose != m.InspectionReport.Purpose.CUSTOMER
+        or replacement.status == m.DocumentStatus.DRAFT
+    ):
+        return None
+
+    if not report.can_view_replacement:
+        return "A newer inspection report replaces this one."
+
+    if replacement.status == m.DocumentStatus.PENDING:
+        url = reverse("portal-workflow", args=("inspection-tablet", replacement.pk))
+        label = "open v{} for signing".format(replacement.version)
+    else:
+        url = reverse("admin:web_inspectionreport_change", args=(replacement.pk,))
+        label = (
+            "view approved report"
+            if replacement.status == m.DocumentStatus.APPROVED
+            else "view replacement report"
+        )
+
+    return format_html(
+        'Replaced by v{} — <a href="{}">{}</a>.',
+        replacement.version,
+        url,
+        label,
+    )
+
+
 class ReportAdmin(WorkflowAdmin):
     kind = "inspection"
+
+    def get_queryset(self, request):
+        queryset = super().get_queryset(request)
+        if self.kind == "inspection":
+            return with_inspection_replacement(queryset, request.user)
+        return queryset
+
+    @admin.display(description="Operations")
+    def staff_actions(self, obj):
+        if self.kind != "inspection" or not obj or not obj.pk:
+            return super().staff_actions(obj)
+
+        notice = inspection_replacement_notice(obj)
+        if notice is None:
+            return super().staff_actions(obj)
+
+        actions = []
+        for key, label in self.tasks:
+            if key == "inspection-tablet":
+                actions.append(notice)
+            else:
+                actions.append(
+                    format_html(
+                        '<a href="{}">{}</a>',
+                        reverse("portal-workflow", args=(key, obj.pk)),
+                        label,
+                    )
+                )
+
+        return format_html_join(" · ", "{}", ((action,) for action in actions))
 
     @property
     def tasks(self):
