@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.urls import reverse
 from django.utils.html import format_html, format_html_join
 
@@ -396,7 +396,44 @@ class RescheduleAdmin(ReadOnlyOperations):
 
 class MachineAdmin(WorkflowAdmin):
     tasks = (("assign", "Assign technician"), ("service-progress", "Record progress"))
-    readonly_fields = ("staff_actions", "assigned_technician")
+    list_display = ("__str__", "technician_assignments", "staff_actions")
+    readonly_fields = ("staff_actions", "assigned_technician", "technician_assignments")
+
+    def get_queryset(self, request):
+        machines = super().get_queryset(request)
+        if not request.user.has_perms(["web.view_jobassignment"]) and not request.user.has_perm(
+            "web.change_jobassignment"
+        ):
+            return machines
+
+        assignments = (
+            scoped(m.JobAssignment.objects.all(), request.user)
+            .select_related("technician__user")
+            .order_by("purpose", "-assigned_at", "-pk")
+        )
+        return machines.prefetch_related(
+            Prefetch("assignments", queryset=assignments, to_attr="visible_assignments")
+        )
+
+    @admin.display(description="Technician assignments")
+    def technician_assignments(self, obj):
+        assignments = getattr(obj, "visible_assignments", ())
+        if not assignments:
+            return "—"
+
+        return format_html_join(
+            "",
+            "<div>{} — {} ({})</div>",
+            (
+                (
+                    assignment.get_purpose_display(),
+                    assignment.technician.user.get_full_name()
+                    or assignment.technician.employee_id,
+                    assignment.get_status_display(),
+                )
+                for assignment in assignments
+            ),
+        )
 
 
 class AssignmentAdmin(ReadOnlyOperations):
