@@ -588,7 +588,16 @@ class ServiceAppointment(Record):
             models.CheckConstraint(
                 condition=Q(scheduled_end__gt=F("scheduled_start")),
                 name="appointment_valid_times",
-            )
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(actual_arrival__isnull=True)
+                    | Q(actual_end__isnull=True)
+                    | Q(actual_end__gte=F("actual_arrival"))
+                ),
+                name="appointment_valid_actual_times",
+                violation_error_message="Actual end cannot be earlier than actual arrival.",
+            ),
         ]
 
     def clean(self):
