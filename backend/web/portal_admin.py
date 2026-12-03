@@ -461,9 +461,52 @@ class RescheduleAdmin(ReadOnlyOperations):
     list_display = ("id", "appointment", "proposed_date", "status", "staff_actions")
 
 
+class ServiceJobAdmin(ScopedAdmin):
+    list_display = ("__str__", "company", "job_site", "job_equipment")
+
+    def get_queryset(self, request):
+        machines = (
+            scoped(m.JobEquipment.objects.all(), request.user)
+            .select_related("equipment")
+            .order_by("suffix", "pk")
+        )
+        return (
+            super().get_queryset(request)
+            .select_related("company", "site")
+            .prefetch_related(
+                Prefetch("machines", queryset=machines, to_attr="visible_job_equipment")
+            )
+        )
+
+    @admin.display(description="Job site", ordering="site__name")
+    def job_site(self, obj):
+        return obj.site.name
+
+    @admin.display(description="Equipment", empty_value="—")
+    def job_equipment(self, obj):
+        if not obj.visible_job_equipment:
+            return None
+
+        return format_html_join(
+            "",
+            "<div>{} · {}</div>",
+            (
+                (machine.reference, machine.equipment)
+                for machine in obj.visible_job_equipment
+            ),
+        )
+
+
 class MachineAdmin(WorkflowAdmin):
     tasks = (("assign", "Assign technician"), ("service-progress", "Record progress"))
-    list_display = ("__str__", "technician_assignments", "staff_actions")
+    list_display = (
+        "__str__",
+        "job_company",
+        "job_site",
+        "equipment",
+        "technician_assignments",
+        "staff_actions",
+    )
     readonly_fields = ("staff_actions", "assigned_technician", "technician_assignments")
 
     def get_form(self, request, obj=None, change=False, **kwargs):
@@ -520,8 +563,18 @@ class MachineAdmin(WorkflowAdmin):
 
         return form
 
+    @admin.display(description="Company", ordering="job__company__name")
+    def job_company(self, obj):
+        return obj.job.company.name
+
+    @admin.display(description="Job site", ordering="job__site__name")
+    def job_site(self, obj):
+        return obj.job.site.name
+
     def get_queryset(self, request):
-        machines = super().get_queryset(request)
+        machines = super().get_queryset(request).select_related(
+            "job__company", "job__site", "equipment"
+        )
         if not request.user.has_perms(["web.view_jobassignment"]) and not request.user.has_perm(
             "web.change_jobassignment"
         ):
@@ -609,6 +662,7 @@ class AMCCoverageAdmin(ScopedAdmin):
 
 ADMIN_CLASSES = {
     m.AMCEquipmentCoverage: AMCCoverageAdmin,
+    m.ServiceJob: ServiceJobAdmin,
     m.JobEquipment: MachineAdmin,
     m.JobAssignment: AssignmentAdmin,
     m.InspectionReport: ReportAdmin,
