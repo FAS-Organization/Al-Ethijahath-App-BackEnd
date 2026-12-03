@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
 from . import models as m
+from .admin_labels import RECORD_LABELS
 
 
 # Paths lead from an operational record to its single regional account.
@@ -138,13 +139,38 @@ class SuperuserManagement:
 
 class ScopedAdmin(admin.ModelAdmin):
     def get_queryset(self, request):
-        return scoped(super().get_queryset(request), request.user)
+        rows = scoped(super().get_queryset(request), request.user)
+        if self.model in RECORD_LABELS:
+            related_fields, _ = RECORD_LABELS[self.model]
+            if related_fields:
+                return rows.select_related(*related_fields)
+        return rows
+
+    def get_list_display(self, request):
+        columns = super().get_list_display(request)
+        if self.model in RECORD_LABELS:
+            return tuple(
+                "record_label" if column in ("__str__", "id") else column
+                for column in columns
+            )
+        return columns
+
+    @admin.display(description="Record")
+    def record_label(self, obj):
+        _, label = RECORD_LABELS[self.model]
+        return label(obj)
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
         model = db_field.remote_field.model
         rows = kwargs.get("queryset", model._default_manager.all())
         kwargs["queryset"] = scoped(rows, request.user)
-        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+        field = super().formfield_for_foreignkey(db_field, request, **kwargs)
+        if model in RECORD_LABELS and type(field) is forms.ModelChoiceField:
+            related_fields, label = RECORD_LABELS[model]
+            if related_fields:
+                field.queryset = field.queryset.select_related(*related_fields)
+            field.label_from_instance = label
+        return field
 
     def has_add_permission(self, request):
         employee = getattr(request.user, "employee", None)
