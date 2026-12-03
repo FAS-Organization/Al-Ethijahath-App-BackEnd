@@ -1,9 +1,12 @@
+from zoneinfo import ZoneInfo
+
 from django import forms
 from django.contrib import admin
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
-from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.db.models import Exists, F, OuterRef, Prefetch, Q
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
 from . import models as m
@@ -437,6 +440,60 @@ class MachineAdmin(WorkflowAdmin):
     list_display = ("__str__", "technician_assignments", "staff_actions")
     readonly_fields = ("staff_actions", "assigned_technician", "technician_assignments")
 
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        form = super().get_form(request, obj, change=change, **kwargs)
+        coverage_field = form.base_fields.get("amc_coverage")
+        if coverage_field is None:
+            return form
+
+        coverage_field.queryset = coverage_field.queryset.select_related("contract")
+        visit_date = None
+
+        if obj and (
+            request.user.has_perm("web.view_serviceappointment")
+            or request.user.has_perm("web.change_serviceappointment")
+        ):
+            appointment = (
+                scoped(obj.appointments.all(), request.user)
+                .exclude(
+                    status__in=(
+                        m.ServiceAppointment.Status.CANCELLED,
+                        m.ServiceAppointment.Status.MISSED,
+                    )
+                )
+                .order_by(
+                    F("actual_arrival").desc(nulls_last=True),
+                    "-scheduled_start",
+                    "-pk",
+                )
+                .first()
+            )
+            if appointment:
+                visit_time = appointment.actual_arrival or appointment.scheduled_start
+                visit_date = timezone.localdate(
+                    visit_time, ZoneInfo(obj.job.region.timezone)
+                )
+
+        def coverage_label(coverage):
+            label = (
+                f"{coverage.contract.contract_number} · {coverage.internal_reference} · "
+                f"{coverage.start_date:%d %b %Y} to {coverage.end_date:%d %b %Y}"
+            )
+
+            if visit_date is None:
+                return label
+
+            if coverage.start_date <= visit_date <= coverage.end_date:
+                return f"{label} · Covers {visit_date:%d %b %Y}"
+
+            return f"{label} · Outside coverage on {visit_date:%d %b %Y}"
+
+        coverage_field.label_from_instance = coverage_label
+        if visit_date is not None:
+            coverage_field.help_text = f"Coverage dates compared with the visit on {visit_date:%d %b %Y}."
+
+        return form
+
     def get_queryset(self, request):
         machines = super().get_queryset(request)
         if not request.user.has_perms(["web.view_jobassignment"]) and not request.user.has_perm(
@@ -508,7 +565,24 @@ class GroupAdmin(SuperuserManagement, admin.ModelAdmin):
     search_fields = ("name",)
 
 
+class AMCCoverageAdmin(ScopedAdmin):
+    list_display = (
+        "internal_reference",
+        "contract_number",
+        "equipment",
+        "start_date",
+        "end_date",
+        "is_active",
+    )
+    list_select_related = ("contract", "equipment")
+
+    @admin.display(description="Contract", ordering="contract__contract_number")
+    def contract_number(self, obj):
+        return obj.contract.contract_number
+
+
 ADMIN_CLASSES = {
+    m.AMCEquipmentCoverage: AMCCoverageAdmin,
     m.JobEquipment: MachineAdmin,
     m.JobAssignment: AssignmentAdmin,
     m.InspectionReport: ReportAdmin,
