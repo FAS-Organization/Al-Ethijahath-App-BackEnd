@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import admin
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
@@ -307,12 +308,49 @@ class CommercialAdmin(WorkflowAdmin):
         return bool(obj and obj.status == "draft" and super().has_delete_permission(request, obj))
 
 
+class QuotationInspectionSelect(forms.Select):
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(
+            name, value, label, selected, index, subindex=subindex, attrs=attrs
+        )
+        if value:
+            option["attrs"]["data-job-equipment-id"] = value.instance.job_equipment_id
+        return option
+
+
+class QuotationInspectionChoiceField(forms.ModelChoiceField):
+    widget = QuotationInspectionSelect
+
+    def label_from_instance(self, report):
+        return (
+            f"{report.job_equipment.reference} · "
+            f"v{report.version} · {report.get_status_display()}"
+        )
+
+
 class QuoteAdmin(CommercialAdmin):
     tasks = (
         ("quotation-issue", "Send quotation"),
         ("quotation-publish", "Generate PDF"),
         ("quotation-reply", "Verify acceptance by email"),
     )
+
+    class Media:
+        js = ("web/quotation-inspections.js",)
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "inspection_report":
+            kwargs["form_class"] = QuotationInspectionChoiceField
+            kwargs["queryset"] = (
+                m.InspectionReport.objects.filter(
+                    purpose=m.InspectionReport.Purpose.CUSTOMER,
+                    status__in=(m.DocumentStatus.APPROVED, m.DocumentStatus.SUPERSEDED),
+                )
+                .select_related("job_equipment")
+                .order_by("status", "-version", "-pk")
+            )
+
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
 
 class InvoiceAdmin(CommercialAdmin):
