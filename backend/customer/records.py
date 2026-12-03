@@ -33,9 +33,10 @@ def site(s):
 
 
 def equipment_item(e):
-    return fields(
-        e, "id", "equipment_type", "model_name", "brand", "serial_number", "customer_asset_number"
-    )
+    return {
+        **fields(e, "id", "model_name", "brand", "serial_number", "customer_asset_number"),
+        "equipment_type": e.equipment_type.name,
+    }
 
 
 def visit_row(v):
@@ -68,7 +69,7 @@ def jobs_for(c):
     jobs = (
         c.jobs.select_related("site__region")
         .prefetch_related(
-            "machines__equipment",
+            "machines__equipment__equipment_type",
             "machines__quotations",
             "machines__assigned_technician__user",
             "machines__appointments__technician__user",
@@ -224,7 +225,7 @@ def equipment_for(c):
             "current_amc_coverages": coverages[e.pk],
             "service_records": history[e.pk],
         }
-        for e in c.equipment.select_related("current_site__region")
+        for e in c.equipment.select_related("current_site__region", "equipment_type")
     ]
 
 
@@ -237,7 +238,7 @@ def quotes_for(c):
         Quotation.objects.filter(job_equipment__job__company=c)
         .exclude(status="draft")
         .select_related(
-            "job_equipment__equipment", "job_equipment__job__site", "inspection_report", "region"
+            "job_equipment__equipment__equipment_type", "job_equipment__job__site", "inspection_report", "region"
         )
         .order_by("-version")
     ):
@@ -268,7 +269,7 @@ def quotes_for(c):
                 "job_equipment": {
                     "id": m.pk,
                     "reference": m.reference,
-                    "equipment_name": m.equipment.equipment_type,
+                    "equipment_name": m.equipment.equipment_type.name,
                     "model_name": m.equipment.model_name,
                     "asset_number": m.equipment.customer_asset_number,
                     "site_name": m.job.site.name,
@@ -288,7 +289,7 @@ def inspections_for(c):
     for r in (
         InspectionReport.objects.filter(job_equipment__job__company=c, purpose="customer")
         .exclude(status="draft")
-        .select_related("job_equipment__job__site", "job_equipment__equipment")
+        .select_related("job_equipment__job__site", "job_equipment__equipment__equipment_type")
         .prefetch_related("findings")
     ):
         m = r.job_equipment
@@ -319,7 +320,7 @@ def invoices_for(c):
         c.invoices.filter(job__company=c)
         .exclude(status="draft")
         .select_related("region", "job__site__region")
-        .prefetch_related("lines", "job__machines__equipment", "payments", "credit_notes")
+        .prefetch_related("lines", "job__machines__equipment__equipment_type", "payments", "credit_notes")
     ):
         m = {x.pk: x for x in i.job.machines.all()}
         lines = list(i.lines.all())
@@ -375,7 +376,7 @@ def charges_for(c):
         )
         .filter(Q(invoice_line=None) | Q(invoice_line__invoice__status="void"))
         .select_related(
-            "job_equipment__equipment", "job_equipment__job__site", "job_equipment__job__region"
+            "job_equipment__equipment__equipment_type", "job_equipment__job__site", "job_equipment__job__region"
         )
     )
     return [

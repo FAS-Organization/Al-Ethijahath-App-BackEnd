@@ -54,6 +54,7 @@ def service_requests(request):
     sites = company.sites.filter(is_active=True, region__is_active=True)
     equipment = Equipment.objects.filter(company=company, current_site__in=sites, is_retired=False)
     if request.method == "GET":
+        equipment = equipment.select_related("equipment_type").order_by("equipment_type__name", "pk")
         return Response(
             {
                 "sites": [
@@ -67,7 +68,7 @@ def service_requests(request):
                         "label": str(e),
                         "asset": e.customer_asset_number,
                     }
-                    for e in equipment.order_by("equipment_type", "pk")
+                    for e in equipment
                 ],
             }
         )
@@ -84,7 +85,7 @@ def service_requests(request):
     site = get_object_or_404(sites, pk=v["site_id"])
     at_site = equipment.filter(current_site=site)
     ids = v["equipment_ids"]
-    selected = at_site.select_for_update().in_bulk(ids)
+    selected = at_site.select_related("equipment_type").select_for_update(of=("self",)).in_bulk(ids)
     if len(selected) != len(ids) or (not ids and at_site.exists()):
         raise ValidationError({"equipment_ids": "Select equipment from this site."})
     date = v.get("preferred_date")
@@ -110,14 +111,11 @@ def service_requests(request):
             reported_issue=job.description,
             created_by=request.user,
             equipment_snapshot={
-                k: getattr(e, k)
-                for k in (
-                    "brand",
-                    "equipment_type",
-                    "serial_number",
-                    "model_name",
-                    "customer_asset_number",
-                )
+                "equipment_type": e.equipment_type.name,
+                **{
+                    k: getattr(e, k)
+                    for k in ("brand", "serial_number", "model_name", "customer_asset_number")
+                },
             },
         )
     if v.get("photo"):

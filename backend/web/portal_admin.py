@@ -92,7 +92,7 @@ TECHNICIAN_PATHS = {
 
 
 def scoped(queryset, user):
-    if user.is_superuser:
+    if user.is_superuser or queryset.model is m.EquipmentType:
         return queryset
     employee = getattr(user, "employee", None)
     if not employee:
@@ -661,6 +661,7 @@ class AMCCoverageAdmin(ScopedAdmin):
 
 
 ADMIN_CLASSES = {
+    m.EquipmentType: admin.ModelAdmin,
     m.AMCEquipmentCoverage: AMCCoverageAdmin,
     m.ServiceJob: ServiceJobAdmin,
     m.JobEquipment: MachineAdmin,

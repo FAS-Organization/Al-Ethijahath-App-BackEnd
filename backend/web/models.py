@@ -312,6 +312,26 @@ class DocumentNumberSequence(Record):
         ]
 
 
+class EquipmentType(models.Model):
+    name = models.CharField(max_length=100)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(Lower("name"), name="unique_equipment_type_name")
+        ]
+
+    def clean(self):
+        self.name = " ".join(self.name.split())
+        if not self.name:
+            raise ValidationError({"name": "Enter an equipment type."})
+        if self.name.lower() in {"forklift", "fork lift"}:
+            self.name = "Forklift"
+
+    def __str__(self):
+        return self.name
+
+
 class Equipment(Record):
     company = models.ForeignKey(
         CustomerCompany, on_delete=models.PROTECT, related_name="equipment"
@@ -319,7 +339,11 @@ class Equipment(Record):
     current_site = models.ForeignKey(
         CustomerSite, on_delete=models.PROTECT, related_name="equipment"
     )
-    equipment_type = models.CharField(max_length=100)
+    equipment_type = models.ForeignKey(
+        EquipmentType, on_delete=models.PROTECT, related_name="equipment"
+    )
+    # Preserve the original values during the catalog rollout for migration rollback.
+    legacy_equipment_type = models.CharField(max_length=100, null=True, editable=False)
     brand = models.CharField(max_length=100, blank=True)
     model_name = models.CharField(max_length=100, blank=True)
     serial_number = models.CharField(max_length=120, blank=True)

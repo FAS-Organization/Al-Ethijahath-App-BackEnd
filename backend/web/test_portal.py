@@ -2,17 +2,18 @@ import re
 import tempfile
 from datetime import timedelta
 from decimal import Decimal
-from io import BytesIO
+from io import BytesIO, StringIO
 from uuid import uuid4
 from unittest.mock import patch
 
 from django.core.management import call_command
 from django.urls import reverse
 
+from django.contrib.auth.models import Group
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.utils import timezone
 from PIL import Image
 from rest_framework.test import APITestCase
@@ -47,9 +48,41 @@ class PortalTests(APITestCase):
         self.other, self.co2, self.site2 = self.company("other", self.j)
         self.staff = m.User.objects.create_superuser("staff@example.com", "Staff-test-582!")
         self.e = m.Equipment.objects.create(
-            company=self.co, current_site=self.site, equipment_type="Crane"
+            company=self.co, current_site=self.site, equipment_type=m.EquipmentType.objects.create(name="Crane")
         )
         self.client.force_authenticate(self.owner)
+
+    def test_manager_can_create_a_catalog_type_and_select_it_for_equipment(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        manager = m.User.objects.create_user(
+            "manager@example.com", "Manager-test-582!",
+            is_staff=True, is_active=True, account_status="active",
+        )
+        manager.groups.add(Group.objects.get(name="Manager"))
+        m.EmployeeProfile.objects.create(user=manager, region=self.r, employee_id="M1")
+
+        browser = Client()
+        browser.force_login(manager)
+        add_type = reverse("admin:web_equipmenttype_add")
+        result = browser.post(add_type, {"name": "Fork Lift"})
+        self.assertEqual(result.status_code, 302, result.context)
+        forklift = m.EquipmentType.objects.get(name="Forklift")
+
+        duplicate = browser.post(add_type, {"name": "forklift"})
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertTrue(duplicate.context["adminform"].form.errors)
+        self.assertEqual(m.EquipmentType.objects.filter(name__iexact="forklift").count(), 1)
+
+        result = browser.post(
+            reverse("admin:web_equipment_add"),
+            {"company": self.co.pk, "current_site": self.site.pk, "equipment_type": forklift.pk},
+        )
+        self.assertEqual(result.status_code, 302, result.context)
+        added = m.Equipment.objects.get(company=self.co, equipment_type=forklift)
+        response = self.client.get(C + "equipment/")
+        self.assertEqual(response.status_code, 200)
+        portal_types = {item["id"]: item["equipment_type"] for item in response.json()["equipment"]}
+        self.assertEqual(portal_types[added.pk], "Forklift")
 
     def company(self, name, r):
         u = m.User.objects.create_user(
@@ -182,6 +215,7 @@ class PortalTests(APITestCase):
         )
         stored = m.ServiceJob.objects.get(pk=job["id"])
         self.assertEqual((stored.company, stored.requested_by.email), (self.co, v["email"]))
+        self.assertEqual(stored.machines.get().equipment_snapshot["equipment_type"], "Crane")
         self.assertTrue(stored.request_photo.storage.exists(stored.request_photo.name))
         self.client.force_authenticate(self.owner)
         for enabled in [False, True]:

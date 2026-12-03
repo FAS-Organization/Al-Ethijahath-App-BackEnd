@@ -95,6 +95,7 @@ for model in [
     models.CustomerSite,
     models.DocumentNumberSequence,
     models.Equipment,
+    models.EquipmentType,
     models.AMCContract,
     models.AMCEquipmentCoverage,
     models.ServiceJob,

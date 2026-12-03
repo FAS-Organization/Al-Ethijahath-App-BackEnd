@@ -19,9 +19,9 @@ class Command(BaseCommand):
                 "special": "verify_email_approval verify_quotation_reply",
             },
             "Manager": {
-                "view": "region customercompany customersite equipment employeeprofile amccontract amcequipmentcoverage servicejob jobequipment serviceappointment reschedulerequest jobassignment inspectionreport jobcompletioncard pendingservicecharge quotation quotationline invoice invoiceline payment creditnote rentalitem rentalorder rentalorderline generateddocument reminderpolicy",
-                "add": "customersite equipment amccontract amcequipmentcoverage servicejob jobequipment serviceappointment pendingservicecharge quotation quotationline invoice invoiceline payment creditnote rentalitem generateddocument serviceupdate reminderpolicy",
-                "change": "customercompany customersite equipment amccontract amcequipmentcoverage servicejob jobequipment serviceappointment reschedulerequest pendingservicecharge quotation quotationline invoice invoiceline payment rentalitem rentalorder reminderpolicy",
+                "view": "region customercompany customersite equipment equipmenttype employeeprofile amccontract amcequipmentcoverage servicejob jobequipment serviceappointment reschedulerequest jobassignment inspectionreport jobcompletioncard pendingservicecharge quotation quotationline invoice invoiceline payment creditnote rentalitem rentalorder rentalorderline generateddocument reminderpolicy",
+                "add": "customersite equipment equipmenttype amccontract amcequipmentcoverage servicejob jobequipment serviceappointment pendingservicecharge quotation quotationline invoice invoiceline payment creditnote rentalitem generateddocument serviceupdate reminderpolicy",
+                "change": "customercompany customersite equipment equipmenttype amccontract amcequipmentcoverage servicejob jobequipment serviceappointment reschedulerequest pendingservicecharge quotation quotationline invoice invoiceline payment rentalitem rentalorder reminderpolicy",
                 "special": "assign_technician",
             },
         }
