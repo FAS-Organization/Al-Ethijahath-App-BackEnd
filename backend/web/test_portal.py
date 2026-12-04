@@ -244,6 +244,102 @@ class PortalTests(APITestCase):
         self.assertEqual(page.context["cl"].result_count, 0)
         self.assertNotContains(page, "Your staff account needs an employee profile")
 
+    def test_admin_tablet_selects_authorized_signer_and_current_pdf(self):
+        from web.publication import publish
+
+        report = self.report()
+        company_signer = m.CustomerApprover.objects.create(
+            company=self.co, name="Local signer", email="signer@example.com",
+        )
+        other_signer = m.CustomerApprover.objects.create(
+            company=self.co2, name="Other signer", email="other-signer@example.com",
+        )
+        m.CustomerApprover.objects.create(
+            company=self.co, name="Former signer", email="former@example.com", is_active=False,
+        )
+        old_pdf = publish(self.staff, "inspection", report.pk)
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("portal-workflow", args=["inspection-tablet", report.pk])
+        page = browser.get(url)
+        self.assertContains(page, "Technician signature still required")
+        self.assertContains(page, reverse("portal-staff-file", args=["pdf", old_pdf.pk, "file"]))
+        self.assertContains(page, "Local signer")
+        self.assertNotContains(page, "Other signer")
+        self.assertNotContains(page, "Former signer")
+        rejected = browser.post(url, {"signer": other_signer.pk, "customer_signature": image()})
+        self.assertTrue(rejected.context["form"].has_error("signer"))
+        self.assertFalse(report.approvals.exists())
+
+        self.client.force_authenticate(self.staff)
+        self.post(S + f"reports/inspection/{report.pk}/technician-signature/",
+                  {"technician_signature": image()}, 201, fmt="multipart")
+        current_pdf = report.pdfs.order_by("-pk").first()
+        page = browser.get(url)
+        self.assertContains(page, "Technician signature recorded")
+        self.assertNotContains(page, 'name="technician_signature"')
+        self.assertContains(page, reverse("portal-staff-file", args=["pdf", current_pdf.pk, "file"]))
+        self.assertNotContains(page, reverse("portal-staff-file", args=["pdf", old_pdf.pk, "file"]))
+        response = browser.post(url, {
+            "signer": company_signer.pk, "customer_signature": image(),
+            "approver_id": other_signer.pk, "signer_name": "Unrelated supplied name",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(report.approvals.get(signer_role="customer").customer_approver, company_signer)
+
+    def test_admin_operation_selectors_scope_related_records(self):
+        from web.publication import publish
+
+        browser = Client()
+        browser.force_login(self.staff)
+        report = self.report()
+        self.signed(report)
+        quote = self.quote(report)
+        pdf = publish(self.staff, "quotation", quote.pk)
+        sent = m.QuoteEmailRequest.objects.create(
+            document=pdf, recipient=self.owner.email, sent_at=timezone.now(),
+        )
+        m.QuoteEmailRequest.objects.create(document=pdf, recipient=self.other.email)
+        reply = reverse("portal-workflow", args=["quotation-reply", quote.pk])
+        field = browser.get(reply).context["form"].fields["email_request"]
+        self.assertEqual(list(field.queryset), [sent])
+
+        invoice, other_invoice = self.invoice(), self.invoice(number="INV-2")
+        voided = {
+            "amount": Decimal("10"), "paid_at": timezone.now(), "method": "cash",
+            "status": "void", "void_reason": "Demo", "voided_at": timezone.now(),
+            "voided_by": self.staff,
+        }
+        correction = m.Payment.objects.create(invoice=invoice, **voided)
+        m.Payment.objects.create(invoice=other_invoice, **voided)
+        pay = reverse("portal-workflow", args=["invoice-pay", invoice.pk])
+        field = browser.get(pay).context["form"].fields["corrects_id"]
+        self.assertEqual(list(field.queryset), [correction])
+        response = browser.post(pay, {
+            "amount": "10.00", "method": "cash", "paid_at": timezone.now().isoformat(),
+            "corrects_id": correction.pk, "idempotency_key": uuid4(),
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(correction.replacement.invoice_id, invoice.pk)
+        self.assertFalse(browser.get(pay).context["form"].fields["corrects_id"].queryset.exists())
+
+        group, _ = Group.objects.get_or_create(name="Technician")
+        expected = []
+        for region in (self.r, self.j):
+            user = m.User.objects.create_user(
+                f"dispatch-{region.pk}@example.com", is_active=True, is_staff=True,
+                account_status="active",
+            )
+            user.groups.add(group)
+            profile = m.EmployeeProfile.objects.create(
+                user=user, region=region, employee_id=f"DISPATCH-{region.pk}",
+            )
+            if region == self.r:
+                expected.append(profile)
+        assign = reverse("portal-workflow", args=["assign", report.job_equipment_id])
+        choices = browser.get(assign).context["form"].fields["technician_id"].queryset
+        self.assertEqual(list(choices), expected)
+
     def company(self, name, r):
         u = m.User.objects.create_user(
             name + "@example.com", "Test-462!word", is_active=True, account_status="active"
@@ -271,7 +367,7 @@ class PortalTests(APITestCase):
             description="Repair forklift",
         )
 
-    def invoice(self):
+    def invoice(self, number="INV-1"):
         job = self.job()
         now = timezone.now()
         return m.Invoice.objects.create(
@@ -280,7 +376,7 @@ class PortalTests(APITestCase):
             job=job,
             status="issued",
             issued_at=now,
-            number="INV-1",
+            number=number,
             currency="SAR",
             due_date=now.date(),
             issue_date=now.date(),

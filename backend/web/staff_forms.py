@@ -1,11 +1,12 @@
 """Small staff forms for operations that capture evidence or change a customer balance."""
 
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
+from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -32,8 +33,8 @@ class Pay(forms.Form):
     method = forms.ChoiceField(choices=m.Payment._meta.get_field("method").choices)
     paid_at = forms.DateTimeField(initial=timezone.now)
     transaction_reference = forms.CharField(required=False)
-    corrects_id = forms.IntegerField(
-        required=False, label="Voided payment ID being replaced (optional)"
+    corrects_id = forms.ModelChoiceField(
+        queryset=m.Payment.objects.none(), required=False, label="Voided payment being replaced"
     )
     idempotency_key = forms.UUIDField(widget=forms.HiddenInput, initial=uuid4)
 
@@ -63,12 +64,7 @@ class TechnicianSignature(forms.Form):
 
 
 class Tablet(forms.Form):
-    signer_name = forms.CharField(
-        label="Registered name of the account holder or authorized signer"
-    )
-    approver_id = forms.IntegerField(
-        required=False, label="Named approver ID (leave blank for the account holder)"
-    )
+    signer = forms.ChoiceField(label="Customer signer")
     customer_signature = forms.ImageField(
         widget=forms.ClearableFileInput(attrs={"data-signature-pad": "true"}),
         label="Customer signature captured on site",
@@ -82,7 +78,9 @@ class Tablet(forms.Form):
 
 class QuoteReply(forms.Form):
     version = forms.IntegerField(min_value=1)
-    email_request = forms.IntegerField(label="ID of the sent quotation email")
+    email_request = forms.ModelChoiceField(
+        queryset=m.QuoteEmailRequest.objects.none(), label="Sent quotation email"
+    )
     sender = forms.EmailField(label="Registered account address that replied")
     cc = forms.EmailField(label="Copied purchasing contact or approver")
     signer_name = forms.CharField()
@@ -115,7 +113,9 @@ class VisitReview(forms.Form):
 
 
 class Dispatch(forms.Form):
-    technician_id = forms.IntegerField(label="Regional technician ID")
+    technician_id = forms.ModelChoiceField(
+        queryset=m.EmployeeProfile.objects.none(), label="Regional technician"
+    )
     purpose = forms.ChoiceField(choices=m.JobAssignment.Purpose.choices)
     instructions = forms.CharField(widget=forms.Textarea, required=False)
     reason = forms.CharField(required=False, label="Reason for reassignment")
@@ -316,6 +316,71 @@ def task_available(user, task, obj):
     return True
 
 
+def set_record_choices(form, obj, user):
+    if isinstance(form, Dispatch):
+        form.fields["technician_id"].queryset = m.EmployeeProfile.objects.filter(
+            region_id=obj.job.region_id, user__is_staff=True, user__is_active=True,
+            user__groups__name="Technician",
+        ).exclude(user=user).select_related("user").order_by("employee_id")
+    elif isinstance(form, QuoteReply):
+        field = form.fields["email_request"]
+        field.queryset = m.QuoteEmailRequest.objects.filter(
+            document__quotation=obj, sent_at__isnull=False,
+            recipient__iexact=obj.job_equipment.job.company.account_holder.email,
+        ).select_related("document").order_by("-sent_at", "-pk")
+        field.label_from_instance = lambda row: (
+            f"{row.document.document_number} · {row.recipient} · "
+            f"{timezone.localtime(row.sent_at):%d %b %Y %H:%M %Z}"
+        )
+    elif isinstance(form, Pay):
+        available = Q(replacement__isnull=True)
+        if form.is_bound:
+            try:
+                token = UUID(form.data.get("idempotency_key", ""))
+            except ValueError:
+                pass
+            else:
+                available |= Q(replacement__idempotency_key=token)
+        field = form.fields["corrects_id"]
+        field.queryset = obj.payments.filter(available, status="void").order_by("-paid_at", "-pk")
+        field.label_from_instance = lambda row: (
+            f"{row.transaction_reference or 'Payment #' + str(row.pk)} · "
+            f"{obj.currency} {row.amount:.2f} · {timezone.localdate(row.paid_at):%d %b %Y}"
+        )
+
+
+def tablet_context(form, report, user, kind):
+    company = report.job_equipment.job.company
+    approvers = {
+        str(row.pk): row for row in company.authorized_approvers.filter(is_active=True).order_by("name", "pk")
+    }
+    form.fields["signer"].choices = [
+        ("", "Choose the customer signer"),
+        ("account", f"{company.contact_name} (account holder)"),
+        *((pk, f"{row.name} · {row.email}") for pk, row in approvers.items()),
+    ]
+    approvals = report.approvals.filter(decision="approved")
+    signed = approvals.filter(signer_role="technician", signing_user=user).exists()
+    if signed:
+        form.fields.pop("technician_signature")
+    pdf = None
+    if user.has_perm("web.view_generateddocument"):
+        signature_ids = list(approvals.order_by("pk").values_list("pk", flat=True))
+        pdf = scoped(report.pdfs.all(), user).filter(
+            status="ready",
+            visibility="internal" if kind == "completion" else "customer",
+            data_snapshot__source_status=report.status,
+            data_snapshot__signature_ids=signature_ids,
+        ).exclude(file="").order_by("-pk").first()
+    return approvers, {
+        "reference": report.job_equipment.reference,
+        "version": report.version,
+        "technician_signed": signed,
+        "pdf_url": link("pdf", pdf.pk, "file") if pdf else None,
+        "pdf_number": pdf.document_number if pdf else None,
+    }
+
+
 def workflow(request, task, pk):
     from django.urls import reverse
 
@@ -350,6 +415,13 @@ def workflow(request, task, pk):
         request.FILES if request.method == "POST" else None,
         initial=initial,
     )
+    set_record_choices(form, obj, request.user)
+    tablet = None
+    if isinstance(form, Tablet):
+        if not task_available(request.user, task, obj):
+            raise PermissionDenied()
+        approvers, tablet = tablet_context(form, obj, request.user, kwargs["kind"])
+
     if request.method == "POST" and form.is_valid():
         # Use the same authenticated, transactional handler as the tablet/API.
         # Django forms send blank optional fields. DRF should see them as omitted.
@@ -357,6 +429,14 @@ def workflow(request, task, pk):
         for key in form.fields:
             if post.get(key) == "" and not form.fields[key].required:
                 post.pop(key, None)
+        if tablet is not None:
+            signer = form.cleaned_data["signer"]
+            post.pop("approver_id", None)
+            if signer == "account":
+                post["signer_name"] = obj.job_equipment.job.company.contact_name
+            else:
+                post["approver_id"] = signer
+                post["signer_name"] = approvers[signer].name
         request.POST = post
         response = view(request, pk=pk, **kwargs)
         if response.status_code < 300:
@@ -384,5 +464,6 @@ def workflow(request, task, pk):
             "object": obj,
             "form": form,
             "evidence": evidence,
+            "tablet": tablet,
         },
     )

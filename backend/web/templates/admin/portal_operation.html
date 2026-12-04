@@ -3,6 +3,19 @@
 {% block extrahead %}{{ block.super }}<script defer src="{% static 'web/signature-pad.js' %}"></script>{% endblock %}
 {% block content %}
 <p>{{ object }}</p>
+{% if tablet %}
+    <p>Job equipment {{ tablet.reference }} · Report version {{ tablet.version }}</p>
+    {% if tablet.pdf_url %}
+        <p><a href="{{ tablet.pdf_url }}">Review PDF {{ tablet.pdf_number }}</a></p>
+    {% else %}
+        <p>A PDF preview for this version is unavailable.</p>
+    {% endif %}
+    {% if tablet.technician_signed %}
+        <p>Technician signature recorded for this version.</p>
+    {% else %}
+        <p>Technician signature still required for this version.</p>
+    {% endif %}
+{% endif %}
 {% if evidence %}<ul>{% for url, label in evidence %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}</ul>{% endif %}
 {% if replacement_notice %}
     <p role="status">{{ replacement_notice }}</p>
