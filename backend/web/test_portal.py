@@ -452,6 +452,26 @@ class PortalTests(APITestCase):
             response.context["form"].non_field_errors(),
         )
 
+    def test_assignment_list_shows_completed_equipment_and_accepted_assignment(self):
+        machine, tech = self.machine_and_technician()
+        machine.status = m.JobEquipment.Status.COMPLETED
+        machine.completed_at = timezone.now()
+        machine.save(update_fields=["status", "completed_at"])
+        assignment = m.JobAssignment.objects.create(
+            job_equipment=machine, technician=tech, assigned_by=self.staff,
+            purpose=m.JobAssignment.Purpose.REPAIR, status=m.JobAssignment.Status.ACCEPTED,
+            responded_at=timezone.now(),
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        page = browser.get(reverse("admin:web_jobassignment_changelist"))
+        self.assertContains(page, "Work status")
+        self.assertContains(page, "Assignment status")
+        self.assertContains(page, '<td class="field-work_status">Completed</td>', html=True)
+        self.assertContains(page, '<td class="field-assignment_status">Accepted</td>', html=True)
+        assignment.refresh_from_db()
+        self.assertEqual(assignment.status, m.JobAssignment.Status.ACCEPTED)
+
     def company(self, name, r):
         u = m.User.objects.create_user(
             name + "@example.com", "Test-462!word", is_active=True, account_status="active"

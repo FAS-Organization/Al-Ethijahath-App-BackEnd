@@ -734,7 +734,19 @@ class AssignmentAdmin(ReadOnlyOperations):
     list_filter = ("purpose", "status")
 
     tasks = (("assignment-respond", "Accept or decline"),)
-    list_display = ("id", "job_equipment", "technician", "purpose", "status", "staff_actions")
+    list_display = (
+        "id", "job_equipment", "technician", "purpose", "work_status", "assignment_status",
+        "staff_actions",
+    )
+    list_select_related = ("job_equipment", "technician__user")
+
+    @admin.display(description="Work status", ordering="job_equipment__status")
+    def work_status(self, obj):
+        return obj.job_equipment.get_status_display()
+
+    @admin.display(description="Assignment status", ordering="status")
+    def assignment_status(self, obj):
+        return obj.get_status_display()
 
 
 class PaymentAdmin(ReadOnlyOperations):
