@@ -14,6 +14,8 @@ DEPENDENCIES = {
     m.Equipment: {"current_site": ("company",)},
     m.AMCEquipmentCoverage: {"equipment": ("contract",)},
     m.JobEquipment: {"equipment": ("job",), "amc_coverage": ("equipment",)},
+    m.InspectionReport: {"assignment": ("job_equipment", "technician")},
+    m.JobCompletionCard: {"assignment": ("job_equipment", "technician")},
     m.ServiceAppointment: {"assignment": ("job_equipment", "technician", "purpose")},
     m.QuotationLine: {"finding": ("quotation",)},
     m.InvoiceLine: {"job_equipment": ("invoice",), "quotation_line": ("job_equipment",)},
@@ -35,6 +37,9 @@ def eligible(model, child, rows, parents, instance):
         return rows.filter(company_id=company_id)
     if child == "amc_coverage":
         return rows.filter(equipment=first)
+    if model in (m.InspectionReport, m.JobCompletionCard):
+        purpose = "inspection" if model is m.InspectionReport else "repair"
+        return rows.filter(job_equipment=first, technician=parents[1], purpose=purpose)
     if child == "assignment":
         _, technician, purpose = parents
         return rows.filter(job_equipment=first, technician=technician,

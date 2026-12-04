@@ -141,6 +141,51 @@ class PortalTests(APITestCase):
                                  job_equipment=machine.pk), set())
         self.assertEqual(choices("invoiceline", "quotation_line", job_equipment=machine.pk), set())
 
+    def test_report_forms_prefill_and_filter_assignments(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        user = m.User.objects.create_user(
+            "tech@example.com", "Test-462!word", is_staff=True, is_active=True,
+            account_status="active",
+        )
+        user.groups.add(Group.objects.get(name="Technician"))
+        tech = m.EmployeeProfile.objects.create(user=user, region=self.r, employee_id="TECH")
+        machine = m.JobEquipment.objects.create(
+            job=self.job(), equipment=self.e, suffix="A", assigned_technician=tech
+        )
+        other = m.JobEquipment.objects.create(
+            job=self.job(), equipment=self.e, suffix="A", assigned_technician=tech
+        )
+        browser = Client()
+        for model, purpose, details in [
+            (m.InspectionReport, "inspection", {"inspected_at": timezone.now(), "purpose": "internal"}),
+            (m.JobCompletionCard, "repair", {"completed_at": timezone.now()}),
+        ]:
+            with self.subTest(model=model):
+                assignment = m.JobAssignment.objects.create(
+                    job_equipment=machine, technician=tech, assigned_by=self.staff, purpose=purpose
+                )
+                m.JobAssignment.objects.create(
+                    job_equipment=other, technician=tech, assigned_by=self.staff, purpose=purpose
+                )
+                add = reverse(f"admin:web_{model._meta.model_name}_add")
+                browser.force_login(user)
+                response = browser.get(add, {"choice_job_equipment": machine.pk})
+                form = response.context["adminform"].form
+                self.assertEqual(form["technician"].value(), tech.pk)
+                self.assertFalse(form.fields["assignment"].required)
+                self.assertEqual(list(form.fields["assignment"].queryset), [assignment])
+                self.assertContains(response, 'data-depends-on="job_equipment technician"')
+
+                draft = model.objects.create(job_equipment=machine, technician=tech,
+                                             assignment=assignment, **details)
+                browser.force_login(self.staff)
+                self.assertFalse(browser.get(add).context["adminform"].form["technician"].value())
+                edit = reverse(f"admin:web_{model._meta.model_name}_change", args=[draft.pk])
+                form = browser.get(edit).context["adminform"].form
+                self.assertEqual(form["technician"].value(), tech.pk)
+                self.assertEqual(form["assignment"].value(), assignment.pk)
+                self.assertEqual(list(form.fields["assignment"].queryset), [assignment])
+
     def company(self, name, r):
         u = m.User.objects.create_user(
             name + "@example.com", "Test-462!word", is_active=True, account_status="active"

@@ -280,6 +280,14 @@ def inspection_replacement_notice(report):
 class ReportAdmin(WorkflowAdmin):
     kind = "inspection"
 
+    def get_changeform_initial_data(self, request):
+        initial = super().get_changeform_initial_data(request)
+        if not request.user.is_superuser and request.user.groups.filter(name="Technician").exists():
+            profile = getattr(request.user, "employee", None)
+            if profile is not None:
+                initial["technician"] = profile.pk
+        return initial
+
     def get_queryset(self, request):
         queryset = super().get_queryset(request)
         if self.kind == "inspection":
