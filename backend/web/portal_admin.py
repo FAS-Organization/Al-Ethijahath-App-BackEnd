@@ -11,6 +11,7 @@ from django.utils.html import format_html, format_html_join
 
 from . import models as m
 from .admin_labels import RECORD_LABELS
+from .related_choices import DEPENDENCIES, dependent_form
 
 
 # Paths lead from an operational record to its single regional account.
@@ -138,6 +139,12 @@ class SuperuserManagement:
 
 
 class ScopedAdmin(admin.ModelAdmin):
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        base = super().get_form(request, obj, change=change, **kwargs)
+        if self.model in DEPENDENCIES:
+            return dependent_form(base, self.model, request)
+        return base
+
     def get_queryset(self, request):
         rows = scoped(super().get_queryset(request), request.user)
         if self.model in RECORD_LABELS:

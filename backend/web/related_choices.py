@@ -1,0 +1,120 @@
+"""Dependent Django admin choices. Always narrow the form's existing scoped querysets."""
+from decimal import Decimal, InvalidOperation
+
+from django import forms
+from django.db.models import Q
+
+from . import models as m
+
+
+# Child field, then the fields that determine its choices, in dependency order.
+DEPENDENCIES = {
+    m.CustomerSite: {"region": ("company",)},
+    m.ServiceJob: {"site": ("company",), "region": ("site",)},
+    m.Equipment: {"current_site": ("company",)},
+    m.AMCEquipmentCoverage: {"equipment": ("contract",)},
+    m.JobEquipment: {"equipment": ("job",), "amc_coverage": ("equipment",)},
+    m.ServiceAppointment: {"assignment": ("job_equipment", "technician", "purpose")},
+    m.QuotationLine: {"finding": ("quotation",)},
+    m.InvoiceLine: {"job_equipment": ("invoice",), "quotation_line": ("job_equipment",)},
+    m.PendingServiceCharge: {"invoice_line": ("job_equipment", "amount")},
+    m.EmailApprovalSubmission: {
+        "signing_user": ("source_document",), "customer_approver": ("source_document",)
+    },
+}
+
+
+def eligible(model, child, rows, parents, instance):
+    first = parents[0]
+    if model is m.CustomerSite:
+        return rows.filter(pk=first.region_id) if first.region_id else rows
+    if model is m.ServiceJob and child == "region":
+        return rows.filter(pk=first.region_id)
+    if child in ("site", "current_site", "equipment"):
+        company_id = first.company_id if child == "equipment" else first.pk
+        return rows.filter(company_id=company_id)
+    if child == "amc_coverage":
+        return rows.filter(equipment=first)
+    if child == "assignment":
+        _, technician, purpose = parents
+        return rows.filter(job_equipment=first, technician=technician,
+                           purpose="inspection" if purpose == "inspection" else "repair")
+    if child == "finding":
+        return rows.filter(report_id=first.inspection_report_id)
+    if child == "job_equipment":
+        return rows.filter(job_id=first.job_id)
+    if child == "quotation_line":
+        return rows.filter(quotation__job_equipment=first, quotation__status="approved")
+    if child == "invoice_line":
+        try:
+            amount = Decimal(str(parents[1]))
+            if not amount.is_finite() or abs(amount) >= 10**14:
+                return rows.none()
+        except (InvalidOperation, ValueError):
+            return rows.none()
+        return rows.filter(job_equipment=first, invoice__status="issued", line_total=amount).filter(
+            Q(pendingservicecharge__isnull=True) | Q(pk=instance.invoice_line_id)
+        )
+    source = first.inspection_report or first.completion_card
+    if source is None:
+        return rows.none()
+    company = source.job_equipment.job.company
+    if child == "signing_user":
+        return rows.filter(pk=company.account_holder_id)
+    rows = rows.filter(company=company)
+    return rows.filter(is_active=True) if instance._state.adding else rows
+
+
+def dependent_form(base, model, request):
+    rules = DEPENDENCIES[model]
+
+    class RelatedForm(base):
+        class Media:
+            js = ("web/related-choices.js",)
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if model is m.EmailApprovalSubmission and "source_document" in self.fields:
+                field = self.fields["source_document"]
+                allowed = Q(status="ready") & (
+                    Q(inspection_report__purpose="customer") | Q(completion_card__isnull=False)
+                )
+                field.queryset = field.queryset.filter(allowed | Q(pk=self.instance.source_document_id))
+
+            for child, names in rules.items():
+                if child not in self.fields or any(name not in self.fields for name in names):
+                    continue
+                field = self.fields[child]
+                widget = getattr(field.widget, "widget", field.widget)
+                widget.attrs["data-depends-on"] = " ".join(names)
+                if child == "region":
+                    widget.attrs["data-select-sole"] = "yes"
+                parents = []
+                for name in names:
+                    parent = self.fields[name]
+                    value = self[name].value()
+                    if not self.is_bound:
+                        value = request.GET.get("choice_" + name, value)
+                    if isinstance(parent, forms.ModelChoiceField):
+                        try:
+                            value = parent.queryset.filter(pk=value).first() if value else None
+                        except (ValueError, TypeError, OverflowError):
+                            value = None
+                    parents.append(value)
+                rows = field.queryset
+                choices = (eligible(model, child, rows, parents, self.instance)
+                           if all(p is not None and p != "" for p in parents) else rows.none())
+                # When reopening a record, retain an older selection within the user's scope.
+                saved = getattr(self.instance, child + "_id", None)
+                def original_value(name):
+                    return getattr(self.instance, self.instance._meta.get_field(name).attname)
+
+                same_parents = all(
+                    str(original_value(name)) == str(getattr(value, "pk", value))
+                    for name, value in zip(names, parents)
+                )
+                if saved and same_parents:
+                    choices = rows.filter(Q(pk__in=choices.values("pk")) | Q(pk=saved))
+                field.queryset = choices
+
+    return RelatedForm

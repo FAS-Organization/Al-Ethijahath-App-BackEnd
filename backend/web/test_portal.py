@@ -84,6 +84,63 @@ class PortalTests(APITestCase):
         portal_types = {item["id"]: item["equipment_type"] for item in response.json()["equipment"]}
         self.assertEqual(portal_types[added.pk], "Forklift")
 
+    def test_company_dependent_admin_choices(self):
+        browser = Client()
+        browser.force_login(self.staff)
+        retired_site = m.CustomerSite.objects.create(
+            company=self.co, region=self.r, name="Old warehouse", is_active=False
+        )
+        add = reverse("admin:web_servicejob_add")
+        page = browser.get(add, {"choice_company": self.co.pk, "choice_site": retired_site.pk})
+        self.assertContains(page, 'data-depends-on="company"')
+        form = page.context["adminform"].form
+        self.assertSetEqual(set(form.fields["site"].queryset), {self.site, retired_site})
+        self.assertEqual(list(form.fields["region"].queryset), [self.r])
+        edit = reverse("admin:web_equipment_change", args=[self.e.pk])
+        form = browser.get(edit).context["adminform"].form
+        self.assertEqual(form["current_site"].value(), self.site.pk)
+        refreshed = browser.get(edit, {"choice_company": self.co2.pk})
+        self.assertEqual(list(refreshed.context["adminform"].form.fields["current_site"].queryset),
+                         [self.site2])
+        submitted = browser.post(edit, {"company": self.co.pk, "current_site": self.site2.pk,
+                                        "equipment_type": self.e.equipment_type_id})
+        self.assertIn("current_site", submitted.context["adminform"].form.errors)
+        self.e.refresh_from_db()
+        self.assertEqual(self.e.current_site, self.site)
+
+    def test_workflow_dropdowns_follow_selected_parents(self):
+        browser = Client()
+        browser.force_login(self.staff)
+
+        def choices(model, child, **parents):
+            url = reverse(f"admin:web_{model}_add")
+            response = browser.get(url, {"choice_" + k: v for k, v in parents.items()})
+            self.assertEqual(response.status_code, 200)
+            return set(response.context["adminform"].form.fields[child].queryset)
+
+        report = self.report()
+        machine = report.job_equipment
+        tech = report.technician
+        self.assertEqual(choices("customersite", "region", company=self.co.pk), {self.r})
+        self.assertEqual(choices("jobequipment", "equipment", job=machine.job_id), {self.e})
+        self.client.force_authenticate(self.staff)
+        assignment = m.JobAssignment.objects.create(
+            job_equipment=machine, technician=tech, assigned_by=self.staff, purpose="inspection"
+        )
+        parents = {"job_equipment": machine.pk, "technician": tech.pk}
+        self.assertEqual(choices("serviceappointment", "assignment", purpose="inspection", **parents),
+                         {assignment})
+        self.assertEqual(choices("serviceappointment", "assignment", purpose="repair", **parents), set())
+        self.signed(report)
+        pdf = self.post(S + f"documents/inspection/{report.pk}/publish/", {})
+        self.assertEqual(choices("emailapprovalsubmission", "signing_user", source_document=pdf["id"]),
+                         {self.owner})
+        self.assertEqual(choices("emailapprovalsubmission", "customer_approver", source_document=pdf["id"]),
+                         set())
+        self.assertEqual(choices("pendingservicecharge", "invoice_line", amount="12.00",
+                                 job_equipment=machine.pk), set())
+        self.assertEqual(choices("invoiceline", "quotation_line", job_equipment=machine.pk), set())
+
     def company(self, name, r):
         u = m.User.objects.create_user(
             name + "@example.com", "Test-462!word", is_active=True, account_status="active"
