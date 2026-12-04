@@ -398,6 +398,60 @@ class PortalTests(APITestCase):
                 line.refresh_from_db()
                 self.assertEqual(line.line_total, Decimal("1.00"))
 
+    def test_admin_publication_links_to_the_generated_pdf_for_authorized_staff(self):
+        from django.contrib.auth.models import Permission
+
+        report = self.report()
+        action = reverse("portal-workflow", args=["inspection-publish", report.pk])
+        record = reverse("admin:web_inspectionreport_change", args=[report.pk])
+        browser = Client()
+        browser.force_login(self.staff)
+        self.assertContains(browser.get(action), f'<a href="{record}">Back to record</a>')
+        page = browser.post(action, follow=True)
+        pdf = report.pdfs.get()
+        pdf_url = reverse("portal-staff-file", args=["pdf", pdf.pk, "file"])
+        self.assertContains(page, f'<a href="{pdf_url}">Download PDF</a>')
+        download = browser.get(pdf_url)
+        self.assertEqual(download.status_code, 200)
+        download.close()
+
+        publisher = m.User.objects.create_user(
+            "publisher@example.com", is_active=True, is_staff=True, account_status="active",
+        )
+        m.EmployeeProfile.objects.create(user=publisher, region=self.r, employee_id="PUBLISHER")
+        publisher.user_permissions.add(*Permission.objects.filter(
+            content_type__app_label="web",
+            codename__in=("add_generateddocument", "view_inspectionreport"),
+        ))
+        browser.force_login(publisher)
+        page = browser.post(action, follow=True)
+        self.assertContains(page, "Publish PDF completed.")
+        self.assertNotContains(page, pdf_url)
+        self.assertEqual(browser.get(pdf_url).status_code, 403)
+
+    def test_admin_operation_renders_field_and_general_errors(self):
+        invoice = self.invoice()
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("portal-workflow", args=["invoice-pay", invoice.pk])
+        response = browser.post(url, {
+            "amount": "9999.00", "method": "cash", "paid_at": timezone.now().isoformat(),
+            "idempotency_key": uuid4(),
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["form"].has_error("amount"))
+        self.assertFalse(invoice.payments.exists())
+
+        report = self.report()
+        m.InspectionReport.objects.filter(pk=report.pk).update(status="draft")
+        publish = reverse("portal-workflow", args=["inspection-publish", report.pk])
+        response = browser.post(publish)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            "This version is not available for customer publication.",
+            response.context["form"].non_field_errors(),
+        )
+
     def company(self, name, r):
         u = m.User.objects.create_user(
             name + "@example.com", "Test-462!word", is_active=True, account_status="active"

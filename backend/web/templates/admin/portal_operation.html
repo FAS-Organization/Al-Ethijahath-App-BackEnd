@@ -3,6 +3,7 @@
 {% block extrahead %}{{ block.super }}<script defer src="{% static 'web/signature-pad.js' %}"></script>{% endblock %}
 {% block content %}
 <p>{{ object }}</p>
+{% if record_url %}<p><a href="{{ record_url }}">Back to record</a></p>{% endif %}
 {% if tablet %}
     <p>Job equipment {{ tablet.reference }} · Report version {{ tablet.version }}</p>
     {% if tablet.pdf_url %}

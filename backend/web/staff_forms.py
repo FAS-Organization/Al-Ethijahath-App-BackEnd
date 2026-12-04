@@ -10,7 +10,9 @@ from django.core.exceptions import PermissionDenied
 from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import format_html
 
 from customer import decisions, ledger, rentals, schedule
 from . import models as m
@@ -404,9 +406,61 @@ def tablet_context(form, report, user, kind):
     }
 
 
-def workflow(request, task, pk):
-    from django.urls import reverse
+def attach_operation_errors(form, data):
+    def error_text(value):
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                for message in error_text(nested):
+                    yield f"{key}: {message}"
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from error_text(item)
+        elif value:
+            yield str(value)
 
+    fallback = "The action could not be completed."
+    if isinstance(data, dict) and data.get("code") == "validation_error":
+        data = data.get("errors") or data.get("message")
+    if not isinstance(data, dict):
+        form.add_error(None, list(error_text(data)) or [fallback])
+        return
+    added = False
+    for key, value in data.items():
+        if key == "code" and key not in form.fields and ("message" in data or "detail" in data):
+            continue
+        errors = list(error_text(value))
+        if not errors:
+            continue
+        if key in ("signer_name", "approver_id") and "signer" in form.fields:
+            key = "signer"
+        if key in form.fields and not form.fields[key].widget.is_hidden:
+            form.add_error(key, errors)
+        elif key in ("detail", "message", "non_field_errors", "__all__"):
+            form.add_error(None, errors)
+        else:
+            form.add_error(None, [f"{key.replace('_', ' ').capitalize()}: {error}" for error in errors])
+        added = True
+    if not added:
+        form.add_error(None, fallback)
+
+
+def operation_pdf_url(user, task, obj, data):
+    kind, _, action = task.rpartition("-")
+    if (
+        kind not in publication.SOURCES or action not in ("issue", "publish")
+        or not user.has_perm("web.view_generateddocument")
+    ):
+        return None
+    document_id = data.get("document" if action == "issue" else "id")
+    _, source_field = publication.SOURCES[kind]
+    if document_id and scoped(m.GeneratedDocument.objects.all(), user).filter(
+        pk=document_id, status="ready", **{source_field: obj}
+    ).exclude(file="").exists():
+        return link("pdf", document_id, "file")
+    return None
+
+
+def workflow(request, task, pk):
     if task not in TASKS:
         raise Http404
     model, permission, title, form_class, view, kwargs = TASKS[task]
@@ -417,6 +471,9 @@ def workflow(request, task, pk):
         queryset = with_inspection_replacement(queryset, request.user)
 
     obj = get_object_or_404(queryset, pk=pk)
+    record_url = None
+    if admin.site.get_model_admin(model).has_view_or_change_permission(request, obj):
+        record_url = reverse(f"admin:web_{model._meta.model_name}_change", args=[obj.pk])
 
     if task == "inspection-tablet":
         notice = inspection_replacement_notice(obj)
@@ -429,6 +486,7 @@ def workflow(request, task, pk):
                     "title": "Inspection report replaced",
                     "object": obj,
                     "replacement_notice": notice,
+                    "record_url": record_url,
                 },
             )
 
@@ -469,14 +527,16 @@ def workflow(request, task, pk):
         request.POST = post
         response = view(request, pk=pk, **kwargs)
         if response.status_code < 300:
-            if task == "quotation-issue":
-                messages.success(request, "Quotation issued and PDF generated.")
-            else:
-                messages.success(request, title + " completed.")
+            message = (
+                "Quotation issued and PDF generated."
+                if task == "quotation-issue" else title + " completed."
+            )
+            pdf_url = operation_pdf_url(request.user, task, obj, response.data)
+            if pdf_url:
+                message = format_html('{} <a href="{}">Download PDF</a>', message, pdf_url)
+            messages.success(request, message)
             return redirect(reverse("admin:web_" + model._meta.model_name + "_changelist"))
-        data = response.data
-        error = data.get("message") or data.get("detail") if isinstance(data, dict) else data
-        form.add_error(None, str(error or data))
+        attach_operation_errors(form, response.data)
     evidence = []
     if task == "report-return":
         evidence = [
@@ -494,5 +554,6 @@ def workflow(request, task, pk):
             "form": form,
             "evidence": evidence,
             "tablet": tablet,
+            "record_url": record_url,
         },
     )
