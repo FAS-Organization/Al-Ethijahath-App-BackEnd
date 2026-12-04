@@ -186,6 +186,64 @@ class PortalTests(APITestCase):
                 self.assertEqual(form["assignment"].value(), assignment.pk)
                 self.assertEqual(list(form.fields["assignment"].queryset), [assignment])
 
+    def test_staff_admin_actions_search_and_profile_notice(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        tech_user = m.User.objects.create_user(
+            "actions-tech@example.com", "Test-462!word", is_staff=True, is_active=True,
+            account_status="active",
+        )
+        tech_user.groups.add(Group.objects.get(name="Technician"))
+        tech = m.EmployeeProfile.objects.create(
+            user=tech_user, region=self.r, employee_id="ACTION-TECH"
+        )
+        machine = m.JobEquipment.objects.create(
+            job=self.job(), equipment=self.e, suffix="A", assigned_technician=tech
+        )
+        customer_report = m.InspectionReport.objects.create(
+            job_equipment=machine, technician=tech, inspected_at=timezone.now(),
+        )
+        internal_report = m.InspectionReport.objects.create(
+            job_equipment=machine, technician=tech, inspected_at=timezone.now(), version=2,
+            purpose="internal",
+        )
+        browser = Client()
+        browser.force_login(tech_user)
+        report_list = reverse("admin:web_inspectionreport_changelist")
+        page = browser.get(report_list, {"q": machine.reference})
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.context["cl"].result_count, 2)
+        submit = reverse("portal-workflow", args=["inspection-submit", customer_report.pk])
+        self.assertContains(page, submit)
+        self.assertNotContains(
+            page, reverse("portal-workflow", args=["inspection-submit", internal_report.pk])
+        )
+        self.assertNotContains(
+            page, reverse("portal-workflow", args=["inspection-tablet", customer_report.pk])
+        )
+        edit = browser.get(reverse("admin:web_inspectionreport_change", args=[customer_report.pk]))
+        self.assertContains(edit, submit)
+
+        m.InspectionReport.objects.filter(pk=customer_report.pk).update(status="pending_approval")
+        page = browser.get(report_list)
+        self.assertNotContains(page, submit)
+        self.assertContains(
+            page, reverse("portal-workflow", args=["inspection-tablet", customer_report.pk])
+        )
+
+        manager = m.User.objects.create_user(
+            "actions-manager@example.com", "Test-462!word", is_staff=True, is_active=True,
+            account_status="active",
+        )
+        manager.groups.add(Group.objects.get(name="Manager"))
+        browser.force_login(manager)
+        page = browser.get(report_list)
+        self.assertContains(page, "Your staff account needs an employee profile")
+        self.assertEqual(page.context["cl"].result_count, 0)
+        m.EmployeeProfile.objects.create(user=manager, region=self.j, employee_id="ACTION-MGR")
+        page = browser.get(report_list, {"q": machine.reference})
+        self.assertEqual(page.context["cl"].result_count, 0)
+        self.assertNotContains(page, "Your staff account needs an employee profile")
+
     def company(self, name, r):
         u = m.User.objects.create_user(
             name + "@example.com", "Test-462!word", is_active=True, account_status="active"

@@ -209,7 +209,7 @@ TASKS = {
     "quotation-issue": (
         m.Quotation,
         "change_quotation",
-        "Send quotation and generate its PDF",
+        "Issue quotation and generate PDF",
         IssueQuote,
         operations.issue,
         {"kind": "quotation"},
@@ -271,6 +271,51 @@ for kind, (model, _) in decisions.REPORTS.items():
         TASKS[kind + "-" + name] = (model, perm, title, form, view, {"kind": kind})
 
 
+def task_available(user, task, obj):
+    """Screen out actions that are clearly unavailable before rendering links."""
+    if not user.has_perm("web." + TASKS[task][1]):
+        return False
+    kind, _, operation = task.partition("-")
+    if operation == "publish":
+        return (
+            obj.status in publication.PUBLISHABLE_STATUSES[kind]
+            and getattr(obj, "purpose", "customer") == "customer"
+        )
+    if kind in ("inspection", "completion"):
+        if obj.technician.user_id != user.pk or getattr(obj, "purpose", "customer") != "customer":
+            return False
+        if obj.assignment_id:
+            assigned = obj.assignment.status == "accepted" and obj.assignment.technician_id == obj.technician_id
+        else:
+            assigned = obj.job_equipment.assigned_technician_id == obj.technician_id
+        if operation == "submit":
+            return assigned and obj.status == "draft"
+        return assigned and obj.status == "pending_approval"
+    if task in ("assign", "service-progress"):
+        return obj.job.status not in ("closed", "cancelled") and obj.status not in ("completed", "cancelled")
+    if task == "assignment-respond":
+        return obj.status == "pending" and obj.technician.user_id == user.pk
+    if task in ("invoice-issue", "quotation-issue"):
+        return obj.status == "draft"
+    if task == "quotation-reply":
+        return obj.status == "sent" and bool(obj.expires_at) and not obj.is_expired
+    if task == "invoice-void":
+        return obj.status == "issued" and not (obj.amount_paid or obj.amount_credited)
+    if task == "invoice-pay":
+        return obj.status == "issued" and obj.balance_due > 0
+    if task == "invoice-credit":
+        return obj.status == "issued"
+    if task == "payment-void":
+        return obj.status == "posted"
+    if task == "report-return":
+        return obj.status == "pending"
+    if task == "rental-review":
+        return obj.status == "processing"
+    if task == "visit-review":
+        return obj.status in schedule.OPEN and obj.appointment_version == obj.appointment.schedule_version
+    return True
+
+
 def workflow(request, task, pk):
     from django.urls import reverse
 
@@ -315,7 +360,10 @@ def workflow(request, task, pk):
         request.POST = post
         response = view(request, pk=pk, **kwargs)
         if response.status_code < 300:
-            messages.success(request, title + " completed.")
+            if task == "quotation-issue":
+                messages.success(request, "Quotation issued and PDF generated.")
+            else:
+                messages.success(request, title + " completed.")
             return redirect(reverse("admin:web_" + model._meta.model_name + "_changelist"))
         data = response.data
         error = data.get("message") or data.get("detail") if isinstance(data, dict) else data

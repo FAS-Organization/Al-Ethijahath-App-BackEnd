@@ -1,10 +1,11 @@
 from zoneinfo import ZoneInfo
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
-from django.db.models import Exists, F, OuterRef, Prefetch, Q
+from django.db.models import CharField, Exists, F, OuterRef, Prefetch, Q
+from django.db.models.functions import Cast, Concat
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
@@ -139,6 +140,32 @@ class SuperuserManagement:
 
 
 class ScopedAdmin(admin.ModelAdmin):
+    job_reference_fields = ()
+
+    def get_search_fields(self, request):
+        fields = super().get_search_fields(request)
+        return (*fields, "admin_job_reference") if self.job_reference_fields else fields
+
+    def get_search_results(self, request, queryset, search_term):
+        if search_term and self.job_reference_fields:
+            job_id, suffix = self.job_reference_fields
+            queryset = queryset.annotate(
+                admin_job_reference=Concat(Cast(job_id, CharField()), suffix)
+            )
+        return super().get_search_results(request, queryset, search_term)
+
+    def changelist_view(self, request, extra_context=None):
+        response = super().changelist_view(request, extra_context)
+        if (
+            response.status_code == 200 and self.model is not m.EquipmentType
+            and not request.user.is_superuser and not getattr(request.user, "employee", None)
+        ):
+            self.message_user(
+                request, "Your staff account needs an employee profile to list operational records. "
+                "Ask an administrator to complete your setup.", level=messages.WARNING
+            )
+        return response
+
     def get_form(self, request, obj=None, change=False, **kwargs):
         base = super().get_form(request, obj, change=change, **kwargs)
         if self.model in DEPENDENCIES:
@@ -219,15 +246,47 @@ class WorkflowAdmin(ScopedAdmin):
     readonly_fields = ("staff_actions",)
     list_display = ("__str__", "staff_actions")
 
-    @admin.display(description="Operations")
-    def staff_actions(self, obj):
+    def action_column(self, request):
+        # Form construction and rendering must see the same readonly callable.
+        columns = request.__dict__.setdefault("_portal_action_columns", {})
+        if self not in columns:
+            @admin.display(description="Operations")
+            def staff_actions(obj):
+                return self.staff_actions(request, obj)
+
+            columns[self] = staff_actions
+        return columns[self]
+
+    def get_list_display(self, request):
+        return tuple(
+            self.action_column(request) if field == "staff_actions" else field
+            for field in super().get_list_display(request)
+        )
+
+    def get_readonly_fields(self, request, obj=None):
+        return tuple(
+            self.action_column(request) if field == "staff_actions" else field
+            for field in super().get_readonly_fields(request, obj)
+        )
+
+    def staff_actions(self, request, obj):
+        from .staff_forms import task_available
+
         if not obj or not obj.pk:
             return ""
+        def available_links():
+            for key, label in self.tasks:
+                if task_available(request.user, key, obj):
+                    yield key, format_html(
+                        '<a href="{}">{}</a>', reverse("portal-workflow", args=(key, obj.pk)), label
+                    )
+
         return format_html_join(
-            " · ",
-            '<a href="{}">{}</a>',
-            ((reverse("portal-workflow", args=(key, obj.pk)), label) for key, label in self.tasks),
+            " · ", "{}", ((link,) for link in self.action_links(request, obj, available_links()))
         )
+
+    def action_links(self, request, obj, links):
+        return (link for _, link in links)
 
 
 def with_inspection_replacement(queryset, user):
@@ -239,7 +298,7 @@ def with_inspection_replacement(queryset, user):
     )
 
 
-def inspection_replacement_notice(report):
+def inspection_replacement_notice(report, *, signing_link=True):
     if (
         report.status != m.DocumentStatus.PENDING
         or report.purpose != m.InspectionReport.Purpose.CUSTOMER
@@ -258,7 +317,7 @@ def inspection_replacement_notice(report):
     if not report.can_view_replacement:
         return "A newer inspection report replaces this one."
 
-    if replacement.status == m.DocumentStatus.PENDING:
+    if replacement.status == m.DocumentStatus.PENDING and signing_link:
         url = reverse("portal-workflow", args=("inspection-tablet", replacement.pk))
         label = "open v{} for signing".format(replacement.version)
     else:
@@ -278,6 +337,11 @@ def inspection_replacement_notice(report):
 
 
 class ReportAdmin(WorkflowAdmin):
+    job_reference_fields = ("job_equipment__job_id", "job_equipment__suffix")
+    search_fields = ("job_equipment__equipment__serial_number", "technician__user__email",
+                     "job_equipment__job__company__name")
+    list_filter = ("status",)
+
     kind = "inspection"
 
     def get_changeform_initial_data(self, request):
@@ -289,34 +353,30 @@ class ReportAdmin(WorkflowAdmin):
         return initial
 
     def get_queryset(self, request):
-        queryset = super().get_queryset(request)
+        queryset = super().get_queryset(request).select_related(
+            "technician", "assignment", "job_equipment"
+        )
         if self.kind == "inspection":
             return with_inspection_replacement(queryset, request.user)
         return queryset
 
-    @admin.display(description="Operations")
-    def staff_actions(self, obj):
-        if self.kind != "inspection" or not obj or not obj.pk:
-            return super().staff_actions(obj)
+    def action_links(self, request, obj, links):
+        from .staff_forms import task_available
 
-        notice = inspection_replacement_notice(obj)
-        if notice is None:
-            return super().staff_actions(obj)
-
-        actions = []
-        for key, label in self.tasks:
-            if key == "inspection-tablet":
-                actions.append(notice)
-            else:
-                actions.append(
-                    format_html(
-                        '<a href="{}">{}</a>',
-                        reverse("portal-workflow", args=(key, obj.pk)),
-                        label,
-                    )
+        notice = None
+        if self.kind == "inspection":
+            replacement = getattr(obj, "next_version", None)
+            notice = inspection_replacement_notice(
+                obj, signing_link=bool(
+                    replacement and obj.can_view_replacement
+                    and task_available(request.user, "inspection-tablet", replacement)
                 )
-
-        return format_html_join(" · ", "{}", ((action,) for action in actions))
+            )
+        if notice:
+            yield notice
+        for key, link in links:
+            if not notice or key not in ("inspection-tablet", "inspection-sign"):
+                yield link
 
     @property
     def tasks(self):
@@ -373,9 +433,13 @@ class QuotationInspectionChoiceField(forms.ModelChoiceField):
 
 
 class QuoteAdmin(CommercialAdmin):
+    job_reference_fields = ("job_equipment__job_id", "job_equipment__suffix")
+    search_fields = ("number", "job_equipment__job__company__name")
+    list_filter = ("status",)
+
     tasks = (
-        ("quotation-issue", "Send quotation"),
-        ("quotation-publish", "Generate PDF"),
+        ("quotation-issue", "Issue quotation and generate PDF"),
+        ("quotation-publish", "Generate quotation PDF"),
         ("quotation-reply", "Verify acceptance by email"),
     )
 
@@ -398,6 +462,9 @@ class QuoteAdmin(CommercialAdmin):
 
 
 class InvoiceAdmin(CommercialAdmin):
+    search_fields = ("number", "company__name", "job__id__exact")
+    list_filter = ("status",)
+
     tasks = (
         ("invoice-issue", "Issue invoice"),
         ("invoice-publish", "Generate PDF"),
@@ -477,6 +544,9 @@ class RescheduleAdmin(ReadOnlyOperations):
 
 
 class ServiceJobAdmin(ScopedAdmin):
+    search_fields = ("id__exact", "company__name", "site__name", "description")
+    list_filter = ("status", "job_type")
+
     list_display = ("__str__", "company", "job_site", "job_equipment")
 
     def get_queryset(self, request):
@@ -513,6 +583,11 @@ class ServiceJobAdmin(ScopedAdmin):
 
 
 class MachineAdmin(WorkflowAdmin):
+    job_reference_fields = ("job_id", "suffix")
+    search_fields = ("equipment__serial_number", "equipment__customer_asset_number",
+                     "job__company__name", "assigned_technician__user__email")
+    list_filter = ("status",)
+
     tasks = (("assign", "Assign technician"), ("service-progress", "Record progress"))
     list_display = (
         "__str__",
@@ -626,6 +701,10 @@ class MachineAdmin(WorkflowAdmin):
 
 
 class AssignmentAdmin(ReadOnlyOperations):
+    job_reference_fields = ("job_equipment__job_id", "job_equipment__suffix")
+    search_fields = ("technician__user__email", "technician__employee_id")
+    list_filter = ("purpose", "status")
+
     tasks = (("assignment-respond", "Accept or decline"),)
     list_display = ("id", "job_equipment", "technician", "purpose", "status", "staff_actions")
 
@@ -675,8 +754,22 @@ class AMCCoverageAdmin(ScopedAdmin):
         return obj.contract.contract_number
 
 
+
+class AppointmentAdmin(ScopedAdmin):
+    job_reference_fields = ("job_equipment__job_id", "job_equipment__suffix")
+    search_fields = ("technician__user__email", "job_equipment__job__company__name")
+    list_filter = ("purpose", "status", "scheduled_start")
+
+
+class EquipmentAdmin(ScopedAdmin):
+    search_fields = ("serial_number", "customer_asset_number", "model_name", "brand", "company__name")
+    list_filter = ("is_retired",)
+
+
 ADMIN_CLASSES = {
     m.EquipmentType: admin.ModelAdmin,
+    m.Equipment: EquipmentAdmin,
+    m.ServiceAppointment: AppointmentAdmin,
     m.AMCEquipmentCoverage: AMCCoverageAdmin,
     m.ServiceJob: ServiceJobAdmin,
     m.JobEquipment: MachineAdmin,

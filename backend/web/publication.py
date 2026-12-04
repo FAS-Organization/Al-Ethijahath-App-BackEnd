@@ -29,6 +29,14 @@ SOURCES = {
 }
 
 
+PUBLISHABLE_STATUSES = {
+    "inspection": {"pending_approval", "approved"},
+    "completion": {"pending_approval", "approved"},
+    "quotation": {"sent", "approved", "rejected", "expired"},
+    "invoice": {"issued", "void"},
+}
+
+
 @transaction.atomic
 def publish(actor, kind, pk):
     if kind not in SOURCES:
@@ -42,13 +50,7 @@ def publish(actor, kind, pk):
     if not actor.is_superuser and actor.groups.filter(name="Technician").exists():
         if kind not in ("completion", "inspection") or source.technician.user_id != actor.pk:
             raise PermissionDenied()
-    valid = {
-        "inspection": {"pending_approval", "approved"},
-        "completion": {"pending_approval", "approved"},
-        "quotation": {"sent", "approved", "rejected", "expired"},
-        "invoice": {"issued", "void"},
-    }
-    if source.status not in valid[kind] or getattr(source, "purpose", "customer") != "customer":
+    if source.status not in PUBLISHABLE_STATUSES[kind] or getattr(source, "purpose", "customer") != "customer":
         raise ValidationError("This version is not available for customer publication.")
     visibility = (
         "internal" if kind == "completion" and source.status == "pending_approval" else "customer"
