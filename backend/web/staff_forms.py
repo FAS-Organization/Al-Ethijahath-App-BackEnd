@@ -1,5 +1,6 @@
 """Small staff forms for operations that capture evidence or change a customer balance."""
 
+from datetime import timezone as datetime_timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -28,10 +29,32 @@ class Credit(forms.Form):
     reason = forms.CharField(widget=forms.Textarea)
 
 
+class UTCDateTimeField(forms.DateTimeField):
+    """Use native date/time controls while preserving the admin's UTC convention."""
+
+    def __init__(self, *, label, **kwargs):
+        super().__init__(
+            label=f"{label} (UTC)",
+            widget=forms.DateTimeInput(
+                format="%Y-%m-%dT%H:%M:%S",
+                attrs={"type": "datetime-local", "step": "1"},
+            ),
+            **kwargs,
+        )
+
+    def prepare_value(self, value):
+        with timezone.override(datetime_timezone.utc):
+            return super().prepare_value(value)
+
+    def to_python(self, value):
+        with timezone.override(datetime_timezone.utc):
+            return super().to_python(value)
+
+
 class Pay(forms.Form):
     amount = forms.DecimalField(min_value=Decimal("0.01"), decimal_places=2)
     method = forms.ChoiceField(choices=m.Payment._meta.get_field("method").choices)
-    paid_at = forms.DateTimeField(initial=timezone.now)
+    paid_at = UTCDateTimeField(label="Paid at", initial=timezone.now)
     transaction_reference = forms.CharField(required=False)
     corrects_id = forms.ModelChoiceField(
         queryset=m.Payment.objects.none(), required=False, label="Voided payment being replaced"
@@ -53,7 +76,7 @@ class IssueDocument(forms.Form):
 
 
 class IssueQuote(IssueDocument):
-    expires_at = forms.DateTimeField(label="Quotation expiry (include the time zone)")
+    expires_at = UTCDateTimeField(label="Quotation expiry")
 
 
 class TechnicianSignature(forms.Form):
@@ -107,8 +130,8 @@ class VisitReview(forms.Form):
     date = forms.DateField(
         required=False, widget=forms.DateInput(attrs={"type": "date"}), label="Alternative date"
     )
-    start = forms.DateTimeField(required=False, label="Confirmed start with time zone")
-    end = forms.DateTimeField(required=False, label="Confirmed end with time zone")
+    start = UTCDateTimeField(label="Confirmed start", required=False)
+    end = UTCDateTimeField(label="Confirmed end", required=False)
     notes = forms.CharField(required=False, widget=forms.Textarea)
 
 
@@ -145,7 +168,7 @@ class Progress(forms.Form):
     )
     message = forms.CharField(widget=forms.Textarea)
     visibility = forms.ChoiceField(choices=m.Visibility.choices)
-    estimated_completion = forms.DateTimeField(required=False)
+    estimated_completion = UTCDateTimeField(label="Estimated completion", required=False)
 
 
 TASKS = {
@@ -426,8 +449,14 @@ def workflow(request, task, pk):
         # Use the same authenticated, transactional handler as the tablet/API.
         # Django forms send blank optional fields. DRF should see them as omitted.
         post = request.POST.copy()
-        for key in form.fields:
-            if post.get(key) == "" and not form.fields[key].required:
+        for key, field in form.fields.items():
+            if isinstance(field, UTCDateTimeField):
+                value = form.cleaned_data[key]
+                if value is not None:
+                    post[key] = value.isoformat()
+                else:
+                    post.pop(key, None)
+            elif post.get(key) == "" and not field.required:
                 post.pop(key, None)
         if tablet is not None:
             signer = form.cleaned_data["signer"]

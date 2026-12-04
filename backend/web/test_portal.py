@@ -340,6 +340,64 @@ class PortalTests(APITestCase):
         choices = browser.get(assign).context["form"].fields["technician_id"].queryset
         self.assertEqual(list(choices), expected)
 
+    def test_admin_payment_datetime_preserves_utc(self):
+        from datetime import datetime, timezone as utc_timezone
+
+        invoice = self.invoice()
+        url = reverse("portal-workflow", args=["invoice-pay", invoice.pk])
+        browser = Client()
+        browser.force_login(self.staff)
+        with timezone.override("Asia/Riyadh"):
+            page = browser.get(url)
+            self.assertContains(page, 'type="datetime-local"')
+            self.assertContains(page, "Paid at (UTC)")
+            response = browser.post(url, {
+                "amount": "10.00", "method": "cash", "paid_at": "2026-12-04T07:00:12",
+                "idempotency_key": uuid4(),
+            })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            invoice.payments.get().paid_at,
+            datetime(2026, 12, 4, 7, 0, 12, tzinfo=utc_timezone.utc),
+        )
+
+    def test_admin_calculates_draft_commercial_line_totals(self):
+        report = self.report()
+        self.signed(report)
+        quote = self.quote(report)
+        m.Quotation.objects.filter(pk=quote.pk).update(status="draft", sent_at=None, expires_at=None)
+        invoice = m.Invoice.objects.create(
+            company=self.co, job=report.job_equipment.job, region=self.r,
+            currency=self.r.currency, due_date=timezone.localdate(),
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        for model, parent_field, parent in (
+            (m.QuotationLine, "quotation", quote), (m.InvoiceLine, "invoice", invoice),
+        ):
+            with self.subTest(model=model):
+                add = reverse(f"admin:web_{model._meta.model_name}_add")
+                page = browser.get(add)
+                self.assertContains(page, 'data-line-total="true"')
+                self.assertTrue(page.context["adminform"].form.fields["line_total"].disabled)
+                data = {
+                    parent_field: parent.pk, "category": "service", "description": "Test labor",
+                    "quantity": "1.005", "unit_price": "1.00", "line_total": "99.99",
+                    "display_order": 0,
+                }
+                if model is m.QuotationLine:
+                    data["internal_unit_cost"] = "0.00"
+                response = browser.post(add, data)
+                self.assertEqual(response.status_code, 302, getattr(response, "context", None))
+                line = model.objects.get(**{parent_field: parent})
+                self.assertEqual(line.line_total, Decimal("1.01"))
+                edit = reverse(f"admin:web_{model._meta.model_name}_change", args=[line.pk])
+                data.pop("line_total")
+                response = browser.post(edit, {**data, "quantity": "1.004"})
+                self.assertEqual(response.status_code, 302, getattr(response, "context", None))
+                line.refresh_from_db()
+                self.assertEqual(line.line_total, Decimal("1.00"))
+
     def company(self, name, r):
         u = m.User.objects.create_user(
             name + "@example.com", "Test-462!word", is_active=True, account_status="active"

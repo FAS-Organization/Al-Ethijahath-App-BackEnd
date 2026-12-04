@@ -1279,6 +1279,12 @@ class Invoice(Record):
         return self.number or f"Draft invoice {self.pk}"
 
 
+def calculate_line_total(quantity, unit_price):
+    return (Decimal(quantity) * Decimal(unit_price)).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+
+
 class InvoiceLine(Record):
     invoice = models.ForeignKey(Invoice, on_delete=models.PROTECT, related_name="lines")
     job_equipment = models.ForeignKey(
@@ -1336,9 +1342,7 @@ class InvoiceLine(Record):
             and self.unit_price is not None
             and self.line_total is not None
         ):
-            expected = (Decimal(self.quantity) * Decimal(self.unit_price)).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
+            expected = calculate_line_total(self.quantity, self.unit_price)
             if Decimal(self.line_total) != expected:
                 raise ValidationError(
                     {
@@ -2452,9 +2456,7 @@ class QuotationLine(Record):
             and self.unit_price is not None
             and self.line_total is not None
         ):
-            expected = (Decimal(self.quantity) * Decimal(self.unit_price)).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
+            expected = calculate_line_total(self.quantity, self.unit_price)
             if Decimal(self.line_total) != expected:
                 raise ValidationError(
                     {

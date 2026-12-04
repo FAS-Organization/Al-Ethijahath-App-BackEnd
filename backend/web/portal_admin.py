@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.models import Group
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import CharField, Exists, F, OuterRef, Prefetch, Q
 from django.db.models.functions import Cast, Concat
 from django.urls import reverse
@@ -474,6 +474,30 @@ class InvoiceAdmin(CommercialAdmin):
     )
 
 
+class CommercialLineForm(forms.ModelForm):
+    line_total = forms.DecimalField(
+        max_digits=16, decimal_places=2, required=False, disabled=True,
+        widget=forms.TextInput(attrs={"data-line-total": "true", "aria-live": "polite"}),
+    )
+
+    class Media:
+        js = ("web/commercial-line-total.js",)
+
+    def clean(self):
+        cleaned = super().clean()
+        quantity = cleaned.get("quantity")
+        unit_price = cleaned.get("unit_price")
+        if quantity is not None and unit_price is not None:
+            total = m.calculate_line_total(quantity, unit_price)
+            try:
+                self.fields["line_total"].run_validators(total)
+            except ValidationError as exc:
+                self.add_error("line_total", exc)
+            else:
+                cleaned["line_total"] = total
+        return cleaned
+
+
 class ChildOfDraftAdmin(ScopedAdmin):
     parents = {
         m.CompletionWorkItem: "card",
@@ -510,6 +534,10 @@ class ChildOfDraftAdmin(ScopedAdmin):
         ):
             raise PermissionDenied("Only draft documents accept line changes.")
         super().save_model(request, obj, form, change)
+
+
+class CommercialLineAdmin(ChildOfDraftAdmin):
+    form = CommercialLineForm
 
 
 class RentalItemAdmin(ScopedAdmin):
@@ -793,4 +821,6 @@ ADMIN_CLASSES = {
     m.AMCMonthlySummary: ReadOnlyAdmin,
     m.ReminderOccurrence: ReadOnlyAdmin,
     **{model: ChildOfDraftAdmin for model in ChildOfDraftAdmin.parents},
+    m.InvoiceLine: CommercialLineAdmin,
+    m.QuotationLine: CommercialLineAdmin,
 }
