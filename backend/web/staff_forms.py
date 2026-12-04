@@ -555,5 +555,6 @@ def workflow(request, task, pk):
             "evidence": evidence,
             "tablet": tablet,
             "record_url": record_url,
+            "task": task,
         },
     )

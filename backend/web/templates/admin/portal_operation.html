@@ -18,6 +18,21 @@
     {% endif %}
 {% endif %}
 {% if evidence %}<ul>{% for url, label in evidence %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}</ul>{% endif %}
+{% if task == "quotation-reply" %}
+    <h2>Before you verify</h2>
+    <ul>
+        <li>Confirm the reply clearly accepts the quotation number and version in the selected sent email.</li>
+        <li>Check the sender against the registered account email and confirm the purchasing contact or approver was copied.</li>
+        <li>Record the signer’s name and role, include the purchase order reference or no-PO statement, and attach the original reply.</li>
+    </ul>
+{% elif task == "report-return" %}
+    <h2>Before you verify</h2>
+    <ul>
+        <li>Compare the returned PDF with the original. Confirm the same report, equipment and version, with the full report content intact.</li>
+        <li>Check that the PDF is signed by the account holder or a current authorized signer, and that the original email came from that signer’s registered address.</li>
+        <li>Confirm the technician’s signature is already recorded for this exact version.</li>
+    </ul>
+{% endif %}
 {% if replacement_notice %}
     <p role="status">{{ replacement_notice }}</p>
 {% else %}

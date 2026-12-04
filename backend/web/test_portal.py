@@ -732,6 +732,12 @@ class PortalTests(APITestCase):
         emails = [e for e in mail.outbox if e.attachments]
         self.assertEqual(emails[0].to, [self.owner.email])
         self.assertTrue(emails[0].attachments[0].content.startswith(b"%PDF-"))
+        browser = Client()
+        browser.force_login(self.staff)
+        page = browser.get(reverse("portal-workflow", args=["quotation-reply", quote.pk]))
+        self.assertContains(page, "Before you verify")
+        self.assertContains(page, "Confirm the reply clearly accepts the quotation number and version")
+        self.assertNotContains(page, "Compare the returned PDF with the original")
         self.client.force_authenticate(self.staff)
         url = S + f"quotations/{quote.pk}/verify-reply/"
         data = {
@@ -784,6 +790,12 @@ class PortalTests(APITestCase):
             signed_pdf=SimpleUploadedFile("signed.pdf", signed, "application/pdf"),
             email_evidence=SimpleUploadedFile("reply.eml", b"Email evidence"),
         )
+        browser = Client()
+        browser.force_login(self.staff)
+        page = browser.get(reverse("portal-workflow", args=["report-return", row.pk]))
+        self.assertContains(page, "Before you verify")
+        self.assertContains(page, "Compare the returned PDF with the original")
+        self.assertNotContains(page, "Confirm the reply clearly accepts the quotation number and version")
         path = S + f"reports/email-returns/{row.pk}/verify/"
         self.post(path, {}, 400)
         row.sender_email = self.owner.email
