@@ -83,6 +83,31 @@ class IssueQuote(IssueDocument):
     expires_at = UTCDateTimeField(label="Quotation expiry")
 
 
+class AddPendingCharges(forms.Form):
+    charges = forms.ModelMultipleChoiceField(
+        queryset=m.PendingServiceCharge.objects.none(),
+        widget=forms.CheckboxSelectMultiple,
+        label="Pending charges",
+        help_text="Each selected charge becomes its own invoice line.",
+    )
+
+
+class RemovePendingChargeLines(forms.Form):
+    lines = forms.ModelMultipleChoiceField(
+        queryset=m.InvoiceLine.objects.none(),
+        widget=forms.CheckboxSelectMultiple,
+        label="Linked invoice lines",
+        help_text="Removing a line releases its pending charge.",
+    )
+
+
+class DiscardDraftInvoice(forms.Form):
+    confirm = forms.BooleanField(
+        label="Discard this draft and its invoice lines",
+        help_text="Linked pending charges become available for another invoice.",
+    )
+
+
 class TechnicianSignature(forms.Form):
     technician_signature = forms.ImageField(
         widget=forms.ClearableFileInput(attrs={"data-signature-pad": "true"}),
@@ -236,6 +261,18 @@ TASKS = {
         operations.issue,
         {"kind": "invoice"},
     ),
+    "invoice-add-charges": (
+        m.Invoice, "change_invoice", "Add from pending charge",
+        AddPendingCharges, operations.add_pending_charges, {},
+    ),
+    "invoice-remove-charges": (
+        m.Invoice, "change_invoice", "Remove pending charge lines",
+        RemovePendingChargeLines, operations.remove_draft_invoice_content, {},
+    ),
+    "invoice-discard": (
+        m.Invoice, "delete_invoice", "Discard draft invoice",
+        DiscardDraftInvoice, operations.remove_draft_invoice_content, {"discard": True},
+    ),
     "quotation-issue": (
         m.Quotation,
         "change_quotation",
@@ -327,6 +364,21 @@ def task_available(user, task, obj):
         return obj.status == "pending" and obj.technician.user_id == user.pk
     if task in ("invoice-issue", "quotation-issue"):
         return obj.status == "draft"
+    if task == "invoice-add-charges":
+        return obj.status == "draft" and user.has_perms((
+            "web.add_invoiceline", "web.change_pendingservicecharge",
+        ))
+    if task == "invoice-remove-charges":
+        return obj.status == "draft" and user.has_perms((
+            "web.delete_invoiceline", "web.change_pendingservicecharge",
+        )) and obj.lines.filter(pendingservicecharge__isnull=False).exists()
+    if task == "invoice-discard":
+        return obj.status == "draft" and (
+            user.has_perm("web.delete_invoiceline") or not obj.lines.exists()
+        ) and (
+            user.has_perm("web.change_pendingservicecharge")
+            or not obj.lines.filter(pendingservicecharge__isnull=False).exists()
+        )
     if task == "quotation-reply":
         return obj.status == "sent" and bool(obj.expires_at) and not obj.is_expired
     if task == "invoice-void":
@@ -377,6 +429,14 @@ def set_record_choices(form, obj, user):
             f"{row.transaction_reference or 'Payment #' + str(row.pk)} · "
             f"{obj.currency} {row.amount:.2f} · {timezone.localdate(row.paid_at):%d %b %Y}"
         )
+    elif isinstance(form, AddPendingCharges):
+        form.fields["charges"].queryset = operations.available_pending_charges(obj).select_related(
+            "job_equipment",
+        )
+    elif isinstance(form, RemovePendingChargeLines):
+        form.fields["lines"].queryset = obj.lines.filter(
+            pendingservicecharge__isnull=False,
+        ).select_related("invoice")
 
 
 def tablet_context(form, report, user, kind):
@@ -532,6 +592,9 @@ def workflow(request, task, pk):
         queryset = with_inspection_replacement(queryset, request.user)
 
     obj = get_object_or_404(queryset, pk=pk)
+    if task in ("invoice-add-charges", "invoice-remove-charges", "invoice-discard"):
+        if not task_available(request.user, task, obj):
+            raise PermissionDenied()
     record_url = None
     if admin.site.get_model_admin(model).has_view_or_change_permission(request, obj):
         record_url = reverse(f"admin:web_{model._meta.model_name}_change", args=[obj.pk])
@@ -601,6 +664,8 @@ def workflow(request, task, pk):
             if pdf_url:
                 message = format_html('{} <a href="{}">Download PDF</a>', message, pdf_url)
             messages.success(request, message)
+            if task in ("invoice-add-charges", "invoice-remove-charges") and record_url:
+                return redirect(record_url)
             return redirect(reverse("admin:web_" + model._meta.model_name + "_changelist"))
         attach_operation_errors(form, response.data)
     evidence = []

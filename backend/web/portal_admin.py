@@ -471,6 +471,9 @@ class InvoiceAdmin(CommercialAdmin):
     list_filter = ("status",)
 
     tasks = (
+        ("invoice-add-charges", "Add from pending charge"),
+        ("invoice-remove-charges", "Remove pending charge lines"),
+        ("invoice-discard", "Discard draft invoice"),
         ("invoice-issue", "Issue invoice"),
         ("invoice-publish", "Generate PDF"),
         ("invoice-pay", "Record payment"),
@@ -543,6 +546,17 @@ class ChildOfDraftAdmin(ScopedAdmin):
 
 class CommercialLineAdmin(ChildOfDraftAdmin):
     form = CommercialLineForm
+
+
+class InvoiceLineAdmin(CommercialLineAdmin):
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj and hasattr(obj, "pendingservicecharge"):
+            return (
+                *fields, "invoice", "job_equipment", "quotation_line",
+                "quantity", "unit_price", "line_total",
+            )
+        return fields
 
 
 class RentalItemAdmin(ScopedAdmin):
@@ -896,6 +910,6 @@ ADMIN_CLASSES = {
     m.AMCMonthlySummary: ReadOnlyAdmin,
     m.ReminderOccurrence: ReadOnlyAdmin,
     **{model: ChildOfDraftAdmin for model in ChildOfDraftAdmin.parents},
-    m.InvoiceLine: CommercialLineAdmin,
+    m.InvoiceLine: InvoiceLineAdmin,
     m.QuotationLine: CommercialLineAdmin,
 }

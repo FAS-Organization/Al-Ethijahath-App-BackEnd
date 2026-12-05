@@ -2,6 +2,8 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError as InvalidLine
 from django.db import transaction
+from django.db.models import Q
+from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
@@ -33,6 +35,90 @@ def next_number(region, kind):
     return number
 
 
+def available_pending_charges(invoice):
+    return m.PendingServiceCharge.objects.filter(
+        job_equipment__job_id=invoice.job_id,
+        job_equipment__status="completed",
+        published_at__lte=timezone.now(),
+        settled_offline_at__isnull=True,
+    ).filter(Q(invoice_line__isnull=True) | Q(invoice_line__invoice__status="void"))
+
+
+def selected_ids(data, field):
+    selection = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=2**63 - 1),
+        allow_empty=False,
+    )
+    selection.bind(field_name=field, parent=None)
+    return set(selection.run_validation(selection.get_value(data)))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+@transaction.atomic
+def add_pending_charges(request, pk):
+    invoice = get_object_or_404(m.Invoice.objects.select_for_update(), pk=pk)
+    for permission in ("change_invoice", "add_invoiceline", "change_pendingservicecharge"):
+        staff_region(request.user, "web." + permission, invoice.region_id)
+    if invoice.status != "draft":
+        raise serializers.ValidationError("Add pending charges to a draft invoice.")
+    ids = selected_ids(request.data, "charges")
+    charges = list(m.PendingServiceCharge.objects.filter(
+        pk__in=ids, job_equipment__job_id=invoice.job_id,
+    ).select_for_update(of=("self",)).order_by("pk"))
+    available = set(available_pending_charges(invoice).filter(pk__in=ids).values_list("pk", flat=True))
+    if ids != available:
+        raise serializers.ValidationError({"charges": "Select available pending charges for this job."})
+
+    for charge in charges:
+        charge.invoice_line = checked(m.InvoiceLine(
+            invoice=invoice, job_equipment_id=charge.job_equipment_id,
+            category="service", description=charge.description, quantity=Decimal("1"),
+            unit_price=charge.amount, line_total=charge.amount, created_by=request.user,
+        ))
+        checked(charge)
+    audit(request.user, "invoice.pending_charges_added", invoice, charges=sorted(ids))
+    return Response({"id": invoice.pk}, status=201)
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+@transaction.atomic
+def remove_draft_invoice_content(request, pk, *, discard=False):
+    invoice = get_object_or_404(m.Invoice.objects.select_for_update(), pk=pk)
+    permission = "delete_invoice" if discard else "change_invoice"
+    staff_region(request.user, "web." + permission, invoice.region_id)
+    if invoice.status != "draft":
+        raise serializers.ValidationError("Only draft invoices can be changed here.")
+    if discard and not value(serializers.BooleanField(), request.data, "confirm"):
+        raise serializers.ValidationError({"confirm": "Confirm that you want to discard this draft."})
+
+    lines = invoice.lines.select_for_update(of=("self",))
+    if not discard:
+        ids = selected_ids(request.data, "lines")
+        lines = lines.filter(pk__in=ids, pendingservicecharge__isnull=False)
+    line_ids = list(lines.order_by("pk").values_list("pk", flat=True))
+    if not discard and ids != set(line_ids):
+        raise serializers.ValidationError({"lines": "Select linked lines from this draft invoice."})
+    if line_ids:
+        staff_region(request.user, "web.delete_invoiceline", invoice.region_id)
+    charges = m.PendingServiceCharge.objects.filter(invoice_line_id__in=line_ids)
+    if charges.exists():
+        staff_region(request.user, "web.change_pendingservicecharge", invoice.region_id)
+        charges.update(invoice_line=None, updated_at=timezone.now())
+    try:
+        invoice.lines.filter(pk__in=line_ids).delete()
+        audit(
+            request.user, "invoice.draft_discarded" if discard else "invoice.pending_charge_lines_removed",
+            invoice, lines=line_ids,
+        )
+        if discard:
+            invoice.delete()
+    except ProtectedError as exc:
+        raise serializers.ValidationError("This draft or its lines are referenced by another record.") from exc
+    return Response({"id": pk})
+
+
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
 @transaction.atomic
@@ -53,6 +139,17 @@ def issue(request, kind, pk):
             line.full_clean()
         except InvalidLine as exc:
             raise serializers.ValidationError(exc.messages) from exc
+    if kind == "invoice":
+        charges = m.PendingServiceCharge.objects.filter(
+            invoice_line__invoice=record,
+        ).select_related(
+            "invoice_line__invoice", "job_equipment",
+        ).select_for_update(of=("self",)).order_by("pk")
+        for charge in charges:
+            try:
+                charge.clean()
+            except InvalidLine as exc:
+                raise serializers.ValidationError(exc.messages) from exc
     record.subtotal = sum((line.line_total for line in lines), Decimal("0"))
     for field in ("discount", "tax_amount"):
         if field in request.data:

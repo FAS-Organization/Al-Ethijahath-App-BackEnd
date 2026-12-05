@@ -2762,10 +2762,10 @@ class PendingServiceCharge(Record):
         if self.invoice_line_id:
             if (
                 self.invoice_line.job_equipment_id != self.job_equipment_id
-                or self.invoice_line.invoice.status != "issued"
+                or self.invoice_line.invoice.status not in ("draft", "issued")
                 or self.invoice_line.line_total != self.amount
             ):
-                raise ValidationError("Link the issued line for this machine and amount.")
+                raise ValidationError("Link a draft or issued invoice line for this machine and amount.")
 
 
 class AMCMonthlySummary(Record):

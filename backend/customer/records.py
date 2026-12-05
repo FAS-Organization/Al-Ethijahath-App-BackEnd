@@ -374,7 +374,7 @@ def charges_for(c):
         PendingServiceCharge.objects.filter(
             job_equipment__job__company=c, published_at__lte=timezone.now(), settled_offline_at=None
         )
-        .filter(Q(invoice_line=None) | Q(invoice_line__invoice__status="void"))
+        .filter(Q(invoice_line=None) | Q(invoice_line__invoice__status__in=["draft", "void"]))
         .select_related(
             "job_equipment__equipment__equipment_type", "job_equipment__job__site", "job_equipment__job__region"
         )

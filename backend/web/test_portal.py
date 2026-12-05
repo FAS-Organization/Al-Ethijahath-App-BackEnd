@@ -632,6 +632,82 @@ class PortalTests(APITestCase):
             total=Decimal("100.00"),
         )
 
+    def draft_invoice_with_pending_charges(self):
+        job = self.job()
+        machine = m.JobEquipment.objects.create(
+            job=job, equipment=self.e, suffix="A", status="completed",
+        )
+        invoice = m.Invoice.objects.create(
+            job=job, company=self.co, region=self.r, currency="SAR",
+            due_date=timezone.localdate() + timedelta(days=7),
+        )
+        charges = [
+            m.PendingServiceCharge.objects.create(
+                job_equipment=machine, amount=Decimal("500.00"), description=description,
+                published_at=timezone.now(),
+            )
+            for description in ("Brake repair", "Hydraulic repair")
+        ]
+        return invoice, charges
+
+    def test_invoice_issue_clears_only_the_selected_pending_charge(self):
+        invoice, (brakes, hydraulics) = self.draft_invoice_with_pending_charges()
+        call_command("configure_portal_roles", stdout=StringIO())
+        manager = m.User.objects.create_user(
+            "charge-manager@example.com", is_staff=True, is_active=True, account_status="active",
+        )
+        manager.groups.add(Group.objects.get(name="Manager"))
+        m.EmployeeProfile.objects.create(user=manager, region=self.r, employee_id="BILL-1")
+        browser = Client()
+        browser.force_login(manager)
+        add = reverse("portal-workflow", args=["invoice-add-charges", invoice.pk])
+        self.assertContains(browser.get(add), "Brake repair")
+        self.assertContains(browser.get(add), "Hydraulic repair")
+        self.assertEqual(browser.post(add, {"charges": [brakes.pk]}).status_code, 302)
+        brakes.refresh_from_db()
+        self.assertEqual(brakes.invoice_line.invoice_id, invoice.pk)
+        self.assertEqual(brakes.invoice_line.line_total, Decimal("500.00"))
+        self.assertEqual(brakes.invoice_line.description, "Brake repair")
+        self.assertNotContains(browser.get(add), "Brake repair")
+        self.assertEqual(browser.post(add, {"charges": [brakes.pk]}).status_code, 200)
+        self.assertEqual(invoice.lines.count(), 1)
+
+        def pending_ids():
+            response = self.client.get(C + "billing/")
+            self.assertEqual(response.status_code, 200)
+            return {row["id"] for row in response.data["pendingServiceCharges"]}
+
+        self.assertEqual(pending_ids(), {brakes.pk, hydraulics.pk})
+        issue = reverse("portal-workflow", args=["invoice-issue", invoice.pk])
+        self.assertEqual(browser.post(issue, {}).status_code, 302)
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.status, "issued")
+        self.assertEqual(invoice.balance_due, Decimal("500.00"))
+        self.assertEqual(pending_ids(), {hydraulics.pk})
+
+    def test_removing_draft_lines_and_discarding_draft_releases_charges(self):
+        invoice, (brakes, hydraulics) = self.draft_invoice_with_pending_charges()
+        browser = Client()
+        browser.force_login(self.staff)
+        add = reverse("portal-workflow", args=["invoice-add-charges", invoice.pk])
+        self.assertEqual(browser.post(add, {"charges": [brakes.pk, hydraulics.pk]}).status_code, 302)
+        self.assertEqual(invoice.lines.count(), 2)
+        brakes.refresh_from_db()
+        line_id = brakes.invoice_line_id
+        remove = reverse("portal-workflow", args=["invoice-remove-charges", invoice.pk])
+        self.assertEqual(browser.post(remove, {"lines": [line_id]}).status_code, 302)
+        brakes.refresh_from_db()
+        self.assertIsNone(brakes.invoice_line_id)
+        self.assertFalse(m.InvoiceLine.objects.filter(pk=line_id).exists())
+        self.assertEqual(invoice.lines.count(), 1)
+        self.assertContains(browser.get(add), "Brake repair")
+
+        discard = reverse("portal-workflow", args=["invoice-discard", invoice.pk])
+        self.assertEqual(browser.post(discard, {"confirm": "on"}).status_code, 302)
+        hydraulics.refresh_from_db()
+        self.assertIsNone(hydraulics.invoice_line_id)
+        self.assertFalse(m.Invoice.objects.filter(pk=invoice.pk).exists())
+
     def test_credits_separate_from_payments_and_preserve_invoice(self):
         invoice = self.invoice()
         m.Payment.objects.create(
