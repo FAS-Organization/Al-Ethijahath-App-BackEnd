@@ -858,6 +858,67 @@ class PortalTests(APITestCase):
             fmt="multipart",
         )
 
+    def test_admin_cannot_mark_work_completed_outside_completion_card_approval(self):
+        machine, tech = self.machine_and_technician()
+        job = machine.job
+        extra_equipment = m.Equipment.objects.create(
+            company=self.co, current_site=self.site, equipment_type=self.e.equipment_type,
+        )
+        second = m.JobEquipment.objects.create(
+            job=job, equipment=extra_equipment, suffix="B", assigned_technician=tech,
+        )
+        call_command("configure_portal_roles", stdout=StringIO())
+        manager = m.User.objects.create_user(
+            "completion-manager@example.com", is_staff=True, is_active=True, account_status="active",
+        )
+        manager.groups.add(Group.objects.get(name="Manager"))
+        m.EmployeeProfile.objects.create(user=manager, region=self.r, employee_id="COMP-MGR")
+        browser = Client()
+        job_fields = {
+            "company": job.company_id, "site": job.site_id, "region": job.region_id,
+            "job_type": job.job_type, "description": job.description,
+        }
+        machine_fields = {"job": job.pk, "equipment": machine.equipment_id, "suffix": machine.suffix}
+        error = "Approve the completion card to complete this work."
+        for user in (manager, self.staff):
+            browser.force_login(user)
+            for model, obj, data in (
+                ("servicejob", job, job_fields),
+                ("jobequipment", machine, machine_fields),
+            ):
+                for action, args in (("add", []), ("change", [obj.pk])):
+                    with self.subTest(role=user.pk, model=model, action=action):
+                        url = reverse(f"admin:web_{model}_{action}", args=args)
+                        response = browser.post(url, {**data, "status": "completed"})
+                        self.assertFormError(response.context["adminform"].form, "status", error)
+                obj.refresh_from_db()
+                self.assertNotEqual(obj.status, "completed")
+
+        self.client.force_authenticate(tech.user)
+        for equipment, expected_job_complete in ((machine, False), (second, True)):
+            card = m.JobCompletionCard.objects.create(
+                job_equipment=equipment, technician=tech, completed_at=timezone.now(),
+                work_summary="Test repair", final_condition="Operational",
+                status="pending_approval", submitted_at=timezone.now(),
+            )
+            self.post(
+                S + f"reports/completion/{card.pk}/tablet-approval/",
+                {
+                    "signer_name": self.co.contact_name, "customer_signature": image(),
+                    "technician_signature": image(),
+                },
+                fmt="multipart",
+            )
+            equipment.refresh_from_db()
+            job.refresh_from_db()
+            self.assertEqual(equipment.status, "completed")
+            self.assertEqual(job.status == "completed", expected_job_complete)
+
+        url = reverse("admin:web_jobequipment_change", args=[machine.pk])
+        self.assertEqual(browser.post(url, {
+            **machine_fields, "status": "completed", "planned_work": "Repair note",
+        }).status_code, 302)
+
     def test_tablet_approval_and_private_published_report(self):
         report = self.report()
         url = S + f"reports/inspection/{report.pk}/tablet-approval/"

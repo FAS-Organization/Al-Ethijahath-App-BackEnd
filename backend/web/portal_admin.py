@@ -590,7 +590,18 @@ class RescheduleAdmin(ReadOnlyOperations):
     list_display = ("id", "appointment", "proposed_date", "status", "staff_actions")
 
 
+class WorkStatusForm(forms.ModelForm):
+    def clean_status(self):
+        status = self.cleaned_data["status"]
+        if status == "completed" and (
+            self.instance._state.adding or self.instance.status != "completed"
+        ):
+            raise ValidationError("Approve the completion card to complete this work.")
+        return status
+
+
 class ServiceJobAdmin(ScopedAdmin):
+    form = WorkStatusForm
     search_fields = ("id__exact", "company__name", "site__name", "description")
     list_filter = ("status", "job_type")
 
@@ -630,6 +641,7 @@ class ServiceJobAdmin(ScopedAdmin):
 
 
 class MachineAdmin(WorkflowAdmin):
+    form = WorkStatusForm
     job_reference_fields = ("job_id", "suffix")
     search_fields = ("equipment__serial_number", "equipment__customer_asset_number",
                      "job__company__name", "assigned_technician__user__email")
