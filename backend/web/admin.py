@@ -3,6 +3,7 @@ from django import forms
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.db import transaction
 
@@ -111,7 +112,6 @@ for model in [
     models.Invoice,
     models.InvoiceLine,
     models.Payment,
-    models.DocumentTemplate,
     models.GeneratedDocument,
     models.ServiceAttachment,
     models.Notification,
@@ -133,6 +133,29 @@ for model in [
     models.AMCMonthlySummary,
 ]:
     admin.site.register(model, ADMIN_CLASSES.get(model, ScopedAdmin))
+
+class DocumentTemplateForm(forms.ModelForm):
+    class Meta:
+        model = models.DocumentTemplate
+        fields = "__all__"
+        help_texts = {
+            "fixed_content": 'Enter a JSON object, for example {"header": "Al Ethijahath"}. '
+            "Leave it blank to use no fixed content.",
+        }
+
+    def clean_fixed_content(self):
+        if self["fixed_content"].data in (None, ""):
+            return {}
+        content = self.cleaned_data["fixed_content"]
+        if not isinstance(content, dict):
+            raise ValidationError("Fixed content must be a JSON object, such as {}.")
+        return content
+
+
+@admin.register(models.DocumentTemplate)
+class DocumentTemplateAdmin(ScopedAdmin):
+    form = DocumentTemplateForm
+
 
 admin.site.unregister(Group)
 admin.site.register(Group, GroupAdmin)

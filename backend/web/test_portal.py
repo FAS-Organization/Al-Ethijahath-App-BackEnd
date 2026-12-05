@@ -52,6 +52,41 @@ class PortalTests(APITestCase):
         )
         self.client.force_authenticate(self.owner)
 
+    def test_document_template_admin_requires_a_json_object(self):
+        browser = Client()
+        browser.force_login(self.staff)
+        template = m.DocumentTemplate.objects.get(document_type="quotation", is_active=True)
+        change_url = reverse("admin:web_documenttemplate_change", args=[template.pk])
+        original_content = template.fixed_content
+        fields = {
+            "document_type": template.document_type,
+            "version": template.version,
+            "template_key": template.template_key,
+            "is_active": "on",
+        }
+
+        for value in ('[]', '"Footer text"', '42', 'false', 'null'):
+            with self.subTest(invalid_content=value):
+                response = browser.post(change_url, {**fields, "fixed_content": value})
+                self.assertFormError(
+                    response.context["adminform"].form, "fixed_content",
+                    "Fixed content must be a JSON object, such as {}.",
+                )
+                template.refresh_from_db()
+                self.assertEqual(template.fixed_content, original_content)
+
+        response = browser.post(change_url, {
+            **fields, "fixed_content": '{"header": "Al Ethijahath", "footer": ["Legacy note"]}',
+        })
+        self.assertEqual(response.status_code, 302)
+        template.refresh_from_db()
+        self.assertEqual(template.fixed_content, {"header": "Al Ethijahath", "footer": ["Legacy note"]})
+
+        response = browser.post(change_url, {**fields, "fixed_content": ""})
+        self.assertEqual(response.status_code, 302)
+        template.refresh_from_db()
+        self.assertEqual(template.fixed_content, {})
+
     def test_manager_can_create_a_catalog_type_and_select_it_for_equipment(self):
         call_command("configure_portal_roles", stdout=StringIO())
         manager = m.User.objects.create_user(
