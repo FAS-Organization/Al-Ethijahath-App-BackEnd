@@ -1,4 +1,4 @@
-from .models import AuditEvent, RescheduleRequest
+from .models import AuditEvent, RescheduleRequest, ServiceAppointment
 
 
 OPEN_RESCHEDULE_STATUSES = (
@@ -6,6 +6,11 @@ OPEN_RESCHEDULE_STATUSES = (
     RescheduleRequest.Status.ALTERNATIVE,
 )
 SCHEDULE_TIME_FIELDS = ("scheduled_start", "scheduled_end")
+ACTIVE_APPOINTMENT_STATUSES = (
+    ServiceAppointment.Status.PLANNED,
+    ServiceAppointment.Status.CONFIRMED,
+    ServiceAppointment.Status.IN_PROGRESS,
+)
 
 
 def record_schedule_change(actor, appointment, previous_times, *, source, request_id=None):

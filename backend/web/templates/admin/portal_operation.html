@@ -1,6 +1,10 @@
 {% extends "admin/base_site.html" %}
 {% load static %}
-{% block extrahead %}{{ block.super }}<script defer src="{% static 'web/signature-pad.js' %}"></script>{% endblock %}
+{% block extrahead %}
+    {{ block.super }}
+    <script defer src="{% static 'web/signature-pad.js' %}"></script>
+    {% if task == "visit-review" %}{{ form.media }}{% endif %}
+{% endblock %}
 {% block content %}
 <p>{{ object }}</p>
 {% if record_url %}<p><a href="{{ record_url }}">Back to record</a></p>{% endif %}

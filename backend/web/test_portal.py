@@ -997,6 +997,86 @@ class PortalTests(APITestCase):
         self.assertEqual(visit.schedule_version, 2)
         self.assertEqual(audit_events.count(), 1)
 
+    def test_technician_can_view_appointment_with_overlap_warning_enabled(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        user = m.User.objects.create_user(
+            "visit-technician@example.com", "Technician-test-582!",
+            is_staff=True, is_active=True, account_status="active",
+        )
+        user.groups.add(Group.objects.get(name="Technician"))
+        technician = m.EmployeeProfile.objects.create(
+            user=user, region=self.r, employee_id="VISIT-TECH",
+        )
+        machine = m.JobEquipment.objects.create(
+            job=self.job(), equipment=self.e, suffix="A", assigned_technician=technician,
+        )
+        start = timezone.now() + timedelta(days=4)
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=technician, purpose="maintenance",
+            scheduled_start=start, scheduled_end=start + timedelta(hours=1),
+        )
+        browser = Client()
+        browser.force_login(user)
+        response = browser.get(reverse("admin:web_serviceappointment_change", args=[visit.pk]))
+        self.assertContains(response, "View service appointment")
+        self.assertNotContains(response, "data-appointment-overlap-url")
+
+    def test_admin_appointment_overlap_warning_is_advisory(self):
+        machine, tech = self.machine_and_technician()
+        start = (timezone.now() + timedelta(days=4)).replace(
+            hour=10, minute=0, second=0, microsecond=0,
+        )
+        end = start + timedelta(hours=1)
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=tech, purpose="maintenance",
+            scheduled_start=start, scheduled_end=end, status="confirmed",
+        )
+        m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=tech, purpose="maintenance",
+            scheduled_start=end, scheduled_end=end + timedelta(hours=1), status="cancelled",
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        check = reverse("portal-appointment-overlap")
+        add = reverse("admin:web_serviceappointment_add")
+        self.assertContains(browser.get(add), "data-appointment-overlap-url")
+        params = {
+            "technician": tech.pk, "status": "confirmed",
+            "scheduled_start_0": start.date().isoformat(), "scheduled_start_1": "10:30:00",
+            "scheduled_end_0": end.date().isoformat(), "scheduled_end_1": "11:30:00",
+        }
+        conflicts = browser.get(check, params).json()["conflicts"]
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn(machine.reference, conflicts[0])
+        self.assertIn("10:00", conflicts[0])
+        self.assertEqual(browser.get(check, {**params, "appointment_id": visit.pk}).json(), {
+            "conflicts": [],
+        })
+        self.assertEqual(browser.get(check, {**params, "scheduled_start_1": "11:00:00"}).json(), {
+            "conflicts": [],
+        })
+        self.assertEqual(m.ServiceAppointment.objects.count(), 2)
+
+        request = self.post(
+            C + f"appointments/{visit.pk}/reschedule/",
+            {"date": str((start + timedelta(days=1)).date()), "reason": "Site unavailable"},
+            201,
+        )
+        review = reverse("portal-workflow", args=["visit-review", request["id"]])
+        self.assertContains(browser.get(review), f'data-request-id="{request["id"]}"')
+        self.assertEqual(browser.get(check, {
+            "request_id": request["id"], "start": start.isoformat(), "end": end.isoformat(),
+        }).json(), {"conflicts": []})
+
+        response = browser.post(add, {
+            **params, "job_equipment": machine.pk, "purpose": "maintenance", "schedule_version": 1,
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(m.ServiceAppointment.objects.count(), 3)
+        self.assertEqual(len(browser.get(check, {
+            "request_id": request["id"], "start": start.isoformat(), "end": end.isoformat(),
+        }).json()["conflicts"]), 1)
+
     def test_reschedule_keeps_original_until_staff_confirm(self):
         machine, tech = self.machine_and_technician()
         start = (timezone.now() + timedelta(days=4)).replace(

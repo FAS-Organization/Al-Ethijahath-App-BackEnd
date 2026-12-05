@@ -6,17 +6,19 @@ from uuid import UUID, uuid4
 
 from django import forms
 from django.contrib import admin, messages
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Q
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html
+from django.views.decorators.http import require_GET
 
 from customer import decisions, ledger, rentals, schedule
 from . import models as m
 from . import dispatch, operations, publication
+from .appointment_schedule import ACTIVE_APPOINTMENT_STATUSES
 from .portal_admin import (
     inspection_replacement_notice,
     scoped,
@@ -122,6 +124,9 @@ class RentalReview(forms.Form):
 
 
 class VisitReview(forms.Form):
+    class Media:
+        js = ("web/appointment-overlap.js",)
+
     action = forms.ChoiceField(
         choices=[
             ("confirm", "Confirm exact times"),
@@ -460,6 +465,62 @@ def operation_pdf_url(user, task, obj, data):
     return None
 
 
+@require_GET
+def appointment_overlap(request):
+    user = request.user
+    params = request.GET
+    rows = scoped(m.ServiceAppointment.objects.all(), user)
+    current = None
+    pk_field = forms.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+    try:
+        if params.get("request_id"):
+            if not user.has_perm("web.change_reschedulerequest"):
+                raise PermissionDenied()
+            review = get_object_or_404(
+                scoped(m.RescheduleRequest.objects.all(), user),
+                pk=pk_field.clean(params["request_id"]),
+            )
+            current = review.appointment
+            technician_id = current.technician_id
+            field = UTCDateTimeField(label="Visit time", required=False)
+            start, end = field.clean(params.get("start")), field.clean(params.get("end"))
+        else:
+            model_admin = admin.site.get_model_admin(m.ServiceAppointment)
+            if params.get("appointment_id"):
+                current = get_object_or_404(rows, pk=pk_field.clean(params["appointment_id"]))
+                allowed = model_admin.has_change_permission(request, current)
+            else:
+                allowed = model_admin.has_add_permission(request)
+            if not allowed:
+                raise PermissionDenied()
+            technician_id = pk_field.clean(params.get("technician"))
+            if params.get("status") not in ACTIVE_APPOINTMENT_STATUSES:
+                return JsonResponse({"conflicts": []})
+            field = forms.SplitDateTimeField(required=False)
+            start = field.clean([params.get("scheduled_start_0"), params.get("scheduled_start_1")])
+            end = field.clean([params.get("scheduled_end_0"), params.get("scheduled_end_1")])
+    except ValidationError:
+        return JsonResponse({"conflicts": []})
+
+    if not technician_id or start is None or end is None or end <= start:
+        return JsonResponse({"conflicts": []})
+    conflicts = rows.filter(
+        technician_id=technician_id, status__in=ACTIVE_APPOINTMENT_STATUSES,
+        scheduled_start__lt=end, scheduled_end__gt=start,
+    )
+    if current is not None:
+        conflicts = conflicts.exclude(pk=current.pk)
+    conflicts = conflicts.select_related("job_equipment").order_by("scheduled_start", "pk")
+    return JsonResponse({
+        "conflicts": [
+            f"{visit.job_equipment.reference} · "
+            f"{visit.scheduled_start.astimezone(datetime_timezone.utc):%d %b %Y %H:%M} to "
+            f"{visit.scheduled_end.astimezone(datetime_timezone.utc):%d %b %Y %H:%M} UTC"
+            for visit in conflicts[:5]
+        ],
+    })
+
+
 def workflow(request, task, pk):
     if task not in TASKS:
         raise Http404
@@ -497,6 +558,11 @@ def workflow(request, task, pk):
         initial=initial,
     )
     set_record_choices(form, obj, request.user)
+    if task == "visit-review":
+        form.fields["start"].widget.attrs.update({
+            "data-appointment-overlap-url": reverse("portal-appointment-overlap"),
+            "data-request-id": obj.pk,
+        })
     tablet = None
     if isinstance(form, Tablet):
         if not task_available(request.user, task, obj):

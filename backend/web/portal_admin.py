@@ -801,10 +801,23 @@ class AMCCoverageAdmin(ScopedAdmin):
 
 
 class AppointmentForm(forms.ModelForm):
+    class Media:
+        js = ("web/appointment-overlap.js",)
+
     class Meta:
         model = m.ServiceAppointment
         fields = "__all__"
         widgets = {"schedule_version": forms.HiddenInput}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        scheduled_start = self.fields.get("scheduled_start")
+        if scheduled_start is None:
+            return
+        scheduled_start.widget.widgets[0].attrs.update({
+            "data-appointment-overlap-url": reverse("portal-appointment-overlap"),
+            "data-appointment-id": self.instance.pk or "",
+        })
 
     def clean(self):
         cleaned = super().clean()

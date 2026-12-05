@@ -12,6 +12,11 @@ urlpatterns = [
     path("api/v1/staff/services/<int:pk>/progress/", dispatch.progress),
     path("api/v1/staff/assignments/<int:pk>/respond/", dispatch.respond),
     path(
+        "admin/appointment-overlap/",
+        admin.site.admin_view(staff_forms.appointment_overlap),
+        name="portal-appointment-overlap",
+    ),
+    path(
         "admin/portal-files/<slug:kind>/<int:pk>/<slug:field>/",
         admin.site.admin_view(staff_files.download),
         name="portal-staff-file",
