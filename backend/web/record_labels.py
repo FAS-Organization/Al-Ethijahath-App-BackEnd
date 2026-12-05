@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from django.utils import timezone
 
 from . import models as m
+from .inspection_state import inspection_status_label
 
 
 def _appointment_label(row):
@@ -61,7 +62,7 @@ RECORD_LABELS = {
     )),
     m.InspectionReport: (("job_equipment",), lambda r: (
         f"{r.job_equipment.reference} · {r.get_purpose_display()} · "
-        f"v{r.version} · {r.get_status_display()}"
+        f"v{r.version} · {inspection_status_label(r)}"
     )),
     m.InspectionFinding: (("report__job_equipment",), lambda r: (
         f"{r.report.job_equipment.reference} v{r.report.version} · {r.component} · Finding #{r.pk}"

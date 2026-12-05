@@ -16,6 +16,7 @@ from .appointment_schedule import (
     SCHEDULE_TIME_FIELDS,
     record_schedule_change,
 )
+from .inspection_state import FINALIZED_INTERNAL, inspection_status_label, is_finalized_internal
 from .record_labels import RECORD_LABELS
 from .related_choices import DEPENDENCIES, dependent_form
 
@@ -402,6 +403,74 @@ class ReportAdmin(WorkflowAdmin):
         return bool(obj and obj.status == "draft" and super().has_delete_permission(request, obj))
 
 
+class InspectionStatusFilter(admin.SimpleListFilter):
+    title = "status"
+    parameter_name = "status__exact"
+
+    def lookups(self, request, model_admin):
+        return (*m.DocumentStatus.choices, ("finalized", "Finalized"))
+
+    def queryset(self, request, queryset):
+        status = self.value()
+        if status == "finalized":
+            return queryset.filter(FINALIZED_INTERNAL)
+        if status == m.DocumentStatus.DRAFT:
+            return queryset.filter(status=status).exclude(FINALIZED_INTERNAL)
+        if status in m.DocumentStatus.values:
+            return queryset.filter(status=status)
+        return queryset
+
+
+class InspectionAdmin(ReportAdmin):
+    list_filter = (InspectionStatusFilter,)
+
+    @property
+    def tasks(self):
+        return (*super().tasks, ("inspection-finalize", "Finalize internal report"))
+
+    def has_change_permission(self, request, obj=None):
+        return (
+            (obj is None or not is_finalized_internal(obj))
+            and super().has_change_permission(request, obj)
+        )
+
+    def has_delete_permission(self, request, obj=None):
+        return super().has_delete_permission(request, obj) and not is_finalized_internal(obj)
+
+    @admin.display(description="Status")
+    def inspection_status(self, obj):
+        return inspection_status_label(obj)
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj is not None and is_finalized_internal(obj):
+            return (*fields, "inspection_status")
+        return fields
+
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if obj is not None and is_finalized_internal(obj):
+            return [field for field in fields if field != "status"]
+        return fields
+
+    def reject_finalized_edit(self, obj):
+        # Lock the row while it is still draft so finalization cannot race this edit.
+        current = m.InspectionReport.objects.select_for_update().only(
+            "purpose", "status", "finalized_at",
+        ).get(pk=obj.pk)
+        if is_finalized_internal(current):
+            raise PermissionDenied("Finalized internal reinspections are read-only.")
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            self.reject_finalized_edit(obj)
+        super().save_model(request, obj, form, change)
+
+    def delete_model(self, request, obj):
+        self.reject_finalized_edit(obj)
+        super().delete_model(request, obj)
+
+
 class CompletionAdmin(ReportAdmin):
     kind = "completion"
 
@@ -516,32 +585,63 @@ class ChildOfDraftAdmin(ScopedAdmin):
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
         if db_field.name == self.parents[self.model]:
-            kwargs["queryset"] = db_field.remote_field.model.objects.filter(status="draft")
+            kwargs["queryset"] = self.draft_parents(db_field.remote_field.model)
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    def draft_parents(self, model):
+        return model.objects.filter(status=m.DocumentStatus.DRAFT)
+
+    def parent_is_draft(self, obj):
+        return getattr(obj, self.parents[self.model]).status == m.DocumentStatus.DRAFT
 
     def has_change_permission(self, request, obj=None):
         return (
-            not obj or getattr(obj, self.parents[self.model]).status == "draft"
+            not obj or self.parent_is_draft(obj)
         ) and super().has_change_permission(request, obj)
 
     def has_delete_permission(self, request, obj=None):
         return bool(
             obj
-            and getattr(obj, self.parents[self.model]).status == "draft"
+            and self.parent_is_draft(obj)
             and super().has_delete_permission(request, obj)
         )
 
     def save_model(self, request, obj, form, change):
         field = self.parents[self.model]
         parent = getattr(obj, field)
-        if (
-            not type(parent)
-            .objects.select_for_update()
-            .filter(pk=parent.pk, status="draft")
-            .exists()
-        ):
-            raise PermissionDenied("Only draft documents accept line changes.")
+        self.lock_draft_parents(type(parent), self.parent_ids(obj, parent.pk, change))
         super().save_model(request, obj, form, change)
+
+    def parent_ids(self, obj, parent_id, change):
+        return {parent_id}
+
+    def lock_draft_parents(self, model, parent_ids):
+        draft_ids = set(self.draft_parents(model).select_for_update().filter(
+            pk__in=parent_ids,
+        ).order_by("pk").values_list("pk", flat=True))
+        if draft_ids != parent_ids:
+            raise PermissionDenied("Only draft documents accept line changes.")
+
+
+class InspectionFindingAdmin(ChildOfDraftAdmin):
+    def draft_parents(self, model):
+        return super().draft_parents(model).exclude(FINALIZED_INTERNAL)
+
+    def parent_is_draft(self, obj):
+        return super().parent_is_draft(obj) and not is_finalized_internal(obj.report)
+
+    def parent_ids(self, obj, parent_id, change):
+        parent_ids = super().parent_ids(obj, parent_id, change)
+        if change:
+            saved_report_id = m.InspectionFinding.objects.select_for_update().values_list(
+                "report_id", flat=True,
+            ).get(pk=obj.pk)
+            parent_ids.add(saved_report_id)
+        return parent_ids
+
+    def delete_model(self, request, obj):
+        self.lock_draft_parents(m.InspectionReport, self.parent_ids(obj, obj.report_id, change=True))
+        super().delete_model(request, obj)
 
 
 class CommercialLineAdmin(ChildOfDraftAdmin):
@@ -903,7 +1003,7 @@ ADMIN_CLASSES = {
     m.ServiceJob: ServiceJobAdmin,
     m.JobEquipment: MachineAdmin,
     m.JobAssignment: AssignmentAdmin,
-    m.InspectionReport: ReportAdmin,
+    m.InspectionReport: InspectionAdmin,
     m.JobCompletionCard: CompletionAdmin,
     m.Invoice: InvoiceAdmin,
     m.Quotation: QuoteAdmin,
@@ -922,6 +1022,7 @@ ADMIN_CLASSES = {
     m.AMCMonthlySummary: ReadOnlyAdmin,
     m.ReminderOccurrence: ReadOnlyAdmin,
     **{model: ChildOfDraftAdmin for model in ChildOfDraftAdmin.parents},
+    m.InspectionFinding: InspectionFindingAdmin,
     m.InvoiceLine: InvoiceLineAdmin,
     m.QuotationLine: CommercialLineAdmin,
 }

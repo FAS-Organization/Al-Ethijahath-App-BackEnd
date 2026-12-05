@@ -15,6 +15,7 @@ from customer.decisions import checked
 from customer.ledger import staff_region
 from customer.sharing import audit, value
 from . import models as m
+from .inspection_state import is_finalized_internal
 from .publication import publish
 
 
@@ -220,6 +221,29 @@ def record_payment(request, pk):
     row = checked(m.Payment(invoice=invoice, created_by=request.user, **fields))
     audit(request.user, "payment.posted", row, invoice=pk)
     return Response({"id": row.pk, "balance_due": str(invoice.balance_due)}, status=201)
+
+
+def can_finalize_internal_report(user, report):
+    return (
+        report.purpose == m.InspectionReport.Purpose.INTERNAL
+        and report.status == m.DocumentStatus.DRAFT
+        and not is_finalized_internal(report)
+        and report.technician.user_id == user.pk
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+@transaction.atomic
+def finalize_internal_report(request, pk):
+    report = get_object_or_404(m.InspectionReport.objects.select_for_update(), pk=pk)
+    staff_region(request.user, "web.change_inspectionreport", report.job_equipment.job.region_id)
+    if not can_finalize_internal_report(request.user, report):
+        raise serializers.ValidationError("Only the report's technician can finalize a draft internal reinspection.")
+    report.finalized_at = timezone.now()
+    checked(report)
+    audit(request.user, "inspection.finalized", report, version=report.version)
+    return Response({"id": report.pk, "status": "finalized"})
 
 
 @api_view(["POST"])

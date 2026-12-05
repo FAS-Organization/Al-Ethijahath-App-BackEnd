@@ -273,6 +273,89 @@ class PortalTests(APITestCase):
                 self.assertEqual(report.status, "pending_approval")
                 self.assertTrue(report.pdfs.filter(status="ready").exists())
 
+    def test_only_report_technician_can_finalize_internal_reinspection(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        technician_user = m.User.objects.create_user(
+            "finalize-technician@example.com", is_staff=True, is_active=True, account_status="active",
+        )
+        technician_user.groups.add(Group.objects.get(name="Technician"))
+        technician = m.EmployeeProfile.objects.create(
+            user=technician_user, region=self.r, employee_id="FINAL-TECH",
+        )
+        machine = m.JobEquipment.objects.create(
+            job=self.job(), equipment=self.e, suffix="A", assigned_technician=technician,
+        )
+        report = m.InspectionReport.objects.create(
+            job_equipment=machine, technician=technician, inspected_at=timezone.now(),
+            purpose=m.InspectionReport.Purpose.INTERNAL, remarks="Leak confirmed",
+        )
+        customer_report = m.InspectionReport.objects.create(
+            job_equipment=machine, technician=technician, inspected_at=timezone.now(), version=2,
+        )
+        finding = m.InspectionFinding.objects.create(
+            report=report, component="Hydraulic hose", condition="damaged", proposed_action="replace",
+        )
+        report_url = reverse("admin:web_inspectionreport_change", args=[report.pk])
+        finalize_url = reverse("portal-workflow", args=["inspection-finalize", report.pk])
+        browser = Client()
+
+        reviewers = []
+        for role in ("Manager", "Admin"):
+            reviewer = m.User.objects.create_user(
+                f"finalize-{role.lower()}@example.com", is_staff=True, is_active=True,
+                account_status="active",
+            )
+            reviewer.groups.add(Group.objects.get(name=role))
+            m.EmployeeProfile.objects.create(user=reviewer, region=self.r, employee_id=f"FINAL-{role}")
+            reviewers.append(reviewer)
+        for reviewer in (*reviewers, self.staff):
+            browser.force_login(reviewer)
+            self.assertNotContains(browser.get(report_url), finalize_url)
+            self.assertEqual(browser.post(finalize_url).status_code, 403)
+
+        browser.force_login(technician_user)
+        self.assertContains(browser.get(report_url), finalize_url)
+        customer_finalize = reverse("portal-workflow", args=["inspection-finalize", customer_report.pk])
+        self.assertEqual(browser.post(customer_finalize).status_code, 403)
+        self.assertRedirects(browser.post(finalize_url), report_url)
+        report.refresh_from_db()
+        self.assertEqual(report.status, m.DocumentStatus.DRAFT)
+        self.assertIsNotNone(report.finalized_at)
+        self.assertIsNone(report.submitted_at)
+        self.assertFalse(report.pdfs.exists())
+        self.assertFalse(report.approvals.exists())
+        self.assertEqual(m.AuditEvent.objects.get(
+            action="inspection.finalized", record_id=str(report.pk),
+        ).actor, technician_user)
+        self.assertEqual(browser.post(finalize_url).status_code, 403)
+
+        page = browser.get(report_url)
+        self.assertContains(page, "Finalized")
+        self.assertNotContains(page, finalize_url)
+        report_list = reverse("admin:web_inspectionreport_changelist")
+        finalized = browser.get(report_list, {"status__exact": "finalized"})
+        drafts = browser.get(report_list, {"status__exact": "draft"})
+        self.assertEqual(list(finalized.context["cl"].result_list), [report])
+        self.assertEqual(list(drafts.context["cl"].result_list), [customer_report])
+        self.assertEqual(browser.post(report_url, {"remarks": "Changed"}).status_code, 403)
+        finding_url = reverse("admin:web_inspectionfinding_change", args=[finding.pk])
+        self.assertEqual(browser.post(finding_url, {"report": customer_report.pk}).status_code, 403)
+        add_url = reverse("admin:web_inspectionfinding_add")
+        response = browser.post(add_url, {
+            "report": report.pk, "component": "New finding", "condition": "damaged",
+            "proposed_action": "replace", "quantity": "1", "display_order": "0",
+        })
+        self.assertIn("report", response.context["adminform"].form.errors)
+
+        browser.force_login(self.staff)
+        for model, pk in (("inspectionreport", report.pk), ("inspectionfinding", finding.pk)):
+            url = reverse(f"admin:web_{model}_delete", args=[pk])
+            self.assertEqual(browser.post(url, {"post": "yes"}).status_code, 403)
+        self.assertEqual(report.findings.count(), 1)
+        for reviewer in reviewers:
+            browser.force_login(reviewer)
+            self.assertContains(browser.get(report_url), "Finalized")
+
     def test_staff_admin_actions_search_and_profile_notice(self):
         call_command("configure_portal_roles", stdout=StringIO())
         tech_user = m.User.objects.create_user(

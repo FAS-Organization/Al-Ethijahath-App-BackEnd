@@ -204,6 +204,14 @@ class Progress(forms.Form):
 
 
 TASKS = {
+    "inspection-finalize": (
+        m.InspectionReport,
+        "change_inspectionreport",
+        "Finalize internal report",
+        forms.Form,
+        operations.finalize_internal_report,
+        {},
+    ),
     "assign": (
         m.JobEquipment,
         "assign_technician",
@@ -342,6 +350,8 @@ def task_available(user, task, obj):
     """Screen out actions that are clearly unavailable before rendering links."""
     if not user.has_perm("web." + TASKS[task][1]):
         return False
+    if task == "inspection-finalize":
+        return operations.can_finalize_internal_report(user, obj)
     kind, _, operation = task.partition("-")
     if operation == "publish":
         return (
@@ -592,7 +602,7 @@ def workflow(request, task, pk):
         queryset = with_inspection_replacement(queryset, request.user)
 
     obj = get_object_or_404(queryset, pk=pk)
-    if task in ("invoice-add-charges", "invoice-remove-charges", "invoice-discard"):
+    if task in ("inspection-finalize", "invoice-add-charges", "invoice-remove-charges", "invoice-discard"):
         if not task_available(request.user, task, obj):
             raise PermissionDenied()
     record_url = None
@@ -664,7 +674,7 @@ def workflow(request, task, pk):
             if pdf_url:
                 message = format_html('{} <a href="{}">Download PDF</a>', message, pdf_url)
             messages.success(request, message)
-            if task in ("invoice-add-charges", "invoice-remove-charges") and record_url:
+            if task in ("inspection-finalize", "invoice-add-charges", "invoice-remove-charges") and record_url:
                 return redirect(record_url)
             return redirect(reverse("admin:web_" + model._meta.model_name + "_changelist"))
         attach_operation_errors(form, response.data)
