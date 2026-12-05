@@ -22,7 +22,9 @@
     {% endif %}
 {% endif %}
 {% if evidence %}<ul>{% for url, label in evidence %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}</ul>{% endif %}
-{% if task == "quotation-reply" %}
+{% if task == "inspection-revision" or task == "quotation-revision" %}
+    <p>Create a linked draft with a copy of this version’s details. You can edit the draft before submitting or issuing it.</p>
+{% elif task == "quotation-reply" %}
     <h2>Before you verify</h2>
     <ul>
         <li>Confirm the reply clearly accepts the quotation number and version in the selected sent email.</li>

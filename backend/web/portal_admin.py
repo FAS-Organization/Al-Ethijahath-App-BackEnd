@@ -381,7 +381,7 @@ class ReportAdmin(WorkflowAdmin):
         if notice:
             yield notice
         for key, link in links:
-            if not notice or key not in ("inspection-tablet", "inspection-sign"):
+            if not notice or key not in ("inspection-tablet", "inspection-sign", "inspection-revision"):
                 yield link
 
     @property
@@ -426,7 +426,11 @@ class InspectionAdmin(ReportAdmin):
 
     @property
     def tasks(self):
-        return (*super().tasks, ("inspection-finalize", "Finalize internal report"))
+        return (
+            *super().tasks,
+            ("inspection-finalize", "Finalize internal report"),
+            ("inspection-revision", "Create revision"),
+        )
 
     def has_change_permission(self, request, obj=None):
         return (
@@ -512,6 +516,7 @@ class QuoteAdmin(CommercialAdmin):
     list_filter = ("status",)
 
     tasks = (
+        ("quotation-revision", "Create revision"),
         ("quotation-issue", "Issue quotation and generate PDF"),
         ("quotation-publish", "Generate quotation PDF"),
         ("quotation-reply", "Verify acceptance by email"),

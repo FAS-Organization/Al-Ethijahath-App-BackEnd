@@ -1052,6 +1052,106 @@ class PortalTests(APITestCase):
             number="Q-5",
         )
 
+    def test_admin_inspection_revision_copies_findings_and_keeps_existing_signing_rules(self):
+        report = self.report()
+        now = timezone.now()
+        report.assignment = m.JobAssignment.objects.create(
+            job_equipment=report.job_equipment, technician=report.technician,
+            purpose="inspection", assigned_by=self.staff, status="accepted", responded_at=now,
+        )
+        report.save(update_fields=["assignment"])
+        finding = m.InspectionFinding.objects.create(
+            report=report, component="Hose", condition="damaged", proposed_action="replace",
+        )
+        m.InspectionReport.objects.create(
+            job_equipment=report.job_equipment, technician=report.technician,
+            version=2, inspected_at=now, purpose="internal", finalized_at=now,
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        action = reverse("portal-workflow", args=["inspection-revision", report.pk])
+        old_form = reverse("admin:web_inspectionreport_change", args=[report.pk])
+        self.assertContains(browser.get(old_form), action)
+        self.assertContains(browser.get(action), "Create a linked draft")
+        self.assertFalse(m.InspectionReport.objects.filter(previous_version=report).exists())
+        self.assertEqual(browser.post(action).status_code, 302)
+        draft = m.InspectionReport.objects.get(previous_version=report)
+        draft_form = reverse("admin:web_inspectionreport_change", args=[draft.pk])
+        self.assertRedirects(browser.post(action), draft_form)
+        self.assertEqual(draft.version, 3)
+        self.assertEqual(draft.status, "draft")
+        self.assertEqual(draft.assignment_id, report.assignment_id)
+        self.assertEqual(draft.remarks, report.remarks)
+        self.assertIsNone(draft.submitted_at)
+        self.assertIsNone(draft.finalized_at)
+        copied = draft.findings.get()
+        self.assertNotEqual(copied.pk, finding.pk)
+        self.assertEqual(copied.component, finding.component)
+        self.assertFalse(draft.pdfs.exists())
+        self.assertFalse(draft.approvals.exists())
+        inspections = self.client.get(C + "quotations/").data["inspections"]
+        self.assertEqual([row["id"] for row in inspections], [report.pk])
+
+        self.client.force_authenticate(self.staff)
+        signature_url = S + f"reports/inspection/{report.pk}/technician-signature/"
+        self.post(signature_url, {"technician_signature": image()}, 201, fmt="multipart")
+        self.assertFalse(draft.approvals.exists())
+        submit_url = reverse("portal-workflow", args=["inspection-submit", draft.pk])
+        self.assertEqual(browser.post(submit_url).status_code, 302)
+        self.post(signature_url, {"technician_signature": image()}, 400, fmt="multipart")
+        self.assertContains(browser.get(old_form), "Replaced by v3")
+
+    def test_admin_quotation_revision_copies_lines_and_supersedes_only_on_issue(self):
+        report = self.report()
+        self.signed(report)
+        finding = m.InspectionFinding.objects.create(
+            report=report, component="Seal", condition="worn", proposed_action="replace",
+        )
+        quote = self.quote(report)
+        m.QuotationLine.objects.create(
+            quotation=quote, finding=finding, category="part", description="Replacement seal",
+            quantity=2, unit_price=25, line_total=50,
+        )
+        call_command("configure_portal_roles", stdout=StringIO())
+        manager = m.User.objects.create_user(
+            "revision-manager@example.com", is_staff=True, is_active=True, account_status="active",
+        )
+        manager.groups.add(Group.objects.get(name="Manager"))
+        m.EmployeeProfile.objects.create(user=manager, region=self.r, employee_id="REV-MGR")
+        browser = Client()
+        browser.force_login(manager)
+        action = reverse("portal-workflow", args=["quotation-revision", quote.pk])
+        old_form = reverse("admin:web_quotation_change", args=[quote.pk])
+        self.assertContains(browser.get(old_form), action)
+        self.assertEqual(browser.post(action).status_code, 302)
+        draft = m.Quotation.objects.get(previous_version=quote)
+        self.assertRedirects(browser.post(action), reverse("admin:web_quotation_change", args=[draft.pk]))
+        self.assertEqual(draft.version, 2)
+        self.assertEqual(draft.status, "draft")
+        self.assertIsNone(draft.number)
+        self.assertIsNone(draft.sent_at)
+        self.assertIsNone(draft.expires_at)
+        self.assertFalse(draft.pdfs.exists())
+        self.assertEqual(draft.lines.get().finding_id, finding.pk)
+        self.assertEqual(draft.lines.get().line_total, 50)
+        quote.refresh_from_db()
+        self.assertEqual(quote.status, "sent")
+        self.client.force_authenticate(self.owner)
+        quotes = self.client.get(C + "quotations/").data["quotations"]
+        self.assertEqual([row["id"] for row in quotes], [quote.pk])
+
+        self.client.force_authenticate(manager)
+        self.post(S + f"billing/quotation/{draft.pk}/issue/", {
+            "expires_at": (timezone.now() + timedelta(days=7)).isoformat(),
+        })
+        quote.refresh_from_db()
+        draft.refresh_from_db()
+        self.assertEqual(quote.status, "superseded")
+        self.assertEqual(draft.status, "sent")
+        self.assertEqual(draft.number, quote.number)
+        m.Quotation.objects.filter(pk=draft.pk).update(status="approved", decided_at=timezone.now())
+        self.assertEqual(browser.post(reverse("portal-workflow", args=["quotation-revision", draft.pk])).status_code, 403)
+
     def test_quote_decision_and_verified_email_version(self):
         report = self.report()
         self.signed(report)

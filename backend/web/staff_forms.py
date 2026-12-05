@@ -17,7 +17,7 @@ from django.views.decorators.http import require_GET
 
 from customer import decisions, ledger, rentals, schedule
 from . import models as m
-from . import dispatch, operations, publication
+from . import dispatch, operations, publication, revisions
 from .appointment_schedule import ACTIVE_APPOINTMENT_STATUSES
 from .portal_admin import (
     inspection_replacement_notice,
@@ -204,6 +204,14 @@ class Progress(forms.Form):
 
 
 TASKS = {
+    "inspection-revision": (
+        m.InspectionReport, "change_inspectionreport", "Create revision",
+        forms.Form, revisions.create_revision, {"model": m.InspectionReport},
+    ),
+    "quotation-revision": (
+        m.Quotation, "change_quotation", "Create revision",
+        forms.Form, revisions.create_revision, {"model": m.Quotation},
+    ),
     "inspection-finalize": (
         m.InspectionReport,
         "change_inspectionreport",
@@ -352,6 +360,8 @@ def task_available(user, task, obj):
         return False
     if task == "inspection-finalize":
         return operations.can_finalize_internal_report(user, obj)
+    if task in ("inspection-revision", "quotation-revision"):
+        return revisions.can_revise(user, obj)
     kind, _, operation = task.partition("-")
     if operation == "publish":
         return (
@@ -602,7 +612,8 @@ def workflow(request, task, pk):
         queryset = with_inspection_replacement(queryset, request.user)
 
     obj = get_object_or_404(queryset, pk=pk)
-    if task in ("inspection-finalize", "invoice-add-charges", "invoice-remove-charges", "invoice-discard"):
+    revising = task in ("inspection-revision", "quotation-revision")
+    if revising or task in ("inspection-finalize", "invoice-add-charges", "invoice-remove-charges", "invoice-discard"):
         if not task_available(request.user, task, obj):
             raise PermissionDenied()
     record_url = None
@@ -666,6 +677,9 @@ def workflow(request, task, pk):
         request.POST = post
         response = view(request, pk=pk, **kwargs)
         if response.status_code < 300:
+            if revising:
+                messages.success(request, f"Draft revision v{response.data['version']} is ready to edit.")
+                return redirect(reverse(f"admin:web_{model._meta.model_name}_change", args=[response.data["id"]]))
             message = (
                 "Quotation issued and PDF generated."
                 if task == "quotation-issue" else title + " completed."
