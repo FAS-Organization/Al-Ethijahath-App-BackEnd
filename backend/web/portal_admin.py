@@ -12,6 +12,11 @@ from django.utils.html import format_html, format_html_join
 
 from . import models as m
 from .admin_labels import RECORD_LABELS
+from .appointment_schedule import (
+    OPEN_RESCHEDULE_STATUSES,
+    SCHEDULE_TIME_FIELDS,
+    record_schedule_change,
+)
 from .related_choices import DEPENDENCIES, dependent_form
 
 
@@ -795,10 +800,55 @@ class AMCCoverageAdmin(ScopedAdmin):
 
 
 
+class AppointmentForm(forms.ModelForm):
+    class Meta:
+        model = m.ServiceAppointment
+        fields = "__all__"
+        widgets = {"schedule_version": forms.HiddenInput}
+
+    def clean(self):
+        cleaned = super().clean()
+        self.previous_schedule = None
+        if self.instance._state.adding:
+            cleaned["schedule_version"] = 1
+            return cleaned
+
+        # Django admin wraps the change POST in a transaction. Hold the same
+        # appointment lock used when customers request a new date.
+        current = m.ServiceAppointment.objects.select_for_update().get(pk=self.instance.pk)
+        if cleaned.get("schedule_version") != current.schedule_version:
+            raise ValidationError("The appointment schedule has changed. Reload this page and try again.")
+        if not all(field in cleaned for field in SCHEDULE_TIME_FIELDS):
+            return cleaned
+
+        previous_times = (current.scheduled_start, current.scheduled_end)
+        # Admin datetime widgets omit microseconds. Keep untouched timestamps.
+        for field, previous in zip(SCHEDULE_TIME_FIELDS, previous_times):
+            if field not in self.changed_data:
+                cleaned[field] = previous
+        if tuple(cleaned[field] for field in SCHEDULE_TIME_FIELDS) == previous_times:
+            return cleaned
+
+        if current.reschedule_requests.filter(status__in=OPEN_RESCHEDULE_STATUSES).exists():
+            raise ValidationError(
+                "This appointment has an open reschedule request. "
+                "Use that request to change the scheduled times."
+            )
+        cleaned["schedule_version"] = current.schedule_version + 1
+        self.previous_schedule = previous_times
+        return cleaned
+
+
 class AppointmentAdmin(ScopedAdmin):
+    form = AppointmentForm
     job_reference_fields = ("job_equipment__job_id", "job_equipment__suffix")
     search_fields = ("technician__user__email", "job_equipment__job__company__name")
     list_filter = ("purpose", "status", "scheduled_start")
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if form.previous_schedule is not None:
+            record_schedule_change(request.user, obj, form.previous_schedule, source="admin")
 
 
 class EquipmentAdmin(ScopedAdmin):

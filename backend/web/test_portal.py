@@ -840,6 +840,82 @@ class PortalTests(APITestCase):
         self.assertEqual(result["sha256"], doc["sha256"])
         self.assertEqual(report.approvals.filter(email_submission=row).count(), 1)
 
+    def test_admin_appointment_time_edits_are_audited_and_blocked_by_open_requests(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        manager = m.User.objects.create_user(
+            "scheduler@example.com", "Manager-test-582!", is_staff=True,
+            is_active=True, account_status="active",
+        )
+        manager.groups.add(Group.objects.get(name="Manager"))
+        m.EmployeeProfile.objects.create(user=manager, region=self.r, employee_id="S1")
+        machine, tech = self.machine_and_technician()
+        start = (timezone.now() + timedelta(days=4)).replace(
+            hour=10, minute=0, second=0, microsecond=123456,
+        )
+        end = start + timedelta(hours=1)
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=tech, purpose="maintenance",
+            scheduled_start=start, scheduled_end=end,
+        )
+        browser = Client()
+        browser.force_login(manager)
+        url = reverse("admin:web_serviceappointment_change", args=[visit.pk])
+        self.assertEqual(browser.get(url).context["adminform"].form["schedule_version"].value(), 1)
+        new_start = start + timedelta(days=1)
+        data = {
+            "job_equipment": machine.pk, "technician": tech.pk,
+            "purpose": visit.purpose, "status": "confirmed", "schedule_version": 1,
+            "scheduled_start_0": start.date().isoformat(), "scheduled_start_1": "10:00:00",
+            "scheduled_end_0": end.date().isoformat(), "scheduled_end_1": "11:00:00",
+        }
+        changed = {
+            **data,
+            "scheduled_start_0": new_start.date().isoformat(),
+            "scheduled_end_0": new_start.date().isoformat(),
+        }
+        request = self.post(
+            C + f"appointments/{visit.pk}/reschedule/",
+            {"date": str((start + timedelta(days=2)).date()), "reason": "Site closed"},
+            201,
+        )
+        response = browser.post(url, changed)
+        self.assertFormError(
+            response.context["adminform"].form, None,
+            "This appointment has an open reschedule request. "
+            "Use that request to change the scheduled times.",
+        )
+        audit_events = m.AuditEvent.objects.filter(
+            action="visit.rescheduled", model_label="web.ServiceAppointment", record_id=visit.pk,
+        )
+        self.assertEqual(browser.post(url, data).status_code, 302)
+        visit.refresh_from_db()
+        self.assertEqual(
+            (visit.status, visit.scheduled_start, visit.schedule_version), ("confirmed", start, 1),
+        )
+        self.assertFalse(audit_events.exists())
+        self.post(C + f"reschedules/{request['id']}/respond/", {"action": "withdraw"})
+
+        self.assertEqual(browser.post(url, changed).status_code, 302)
+        visit.refresh_from_db()
+        self.assertEqual(visit.scheduled_start, new_start.replace(microsecond=0))
+        self.assertEqual(visit.schedule_version, 2)
+        event = audit_events.get()
+        self.assertEqual((event.actor, event.source), (manager, "admin"))
+        self.assertEqual(event.changes, {
+            "scheduled_start": {"from": start.isoformat(), "to": visit.scheduled_start.isoformat()},
+            "scheduled_end": {"from": end.isoformat(), "to": visit.scheduled_end.isoformat()},
+            "schedule_version": 2,
+        })
+
+        response = browser.post(url, data)
+        self.assertFormError(
+            response.context["adminform"].form, None,
+            "The appointment schedule has changed. Reload this page and try again.",
+        )
+        visit.refresh_from_db()
+        self.assertEqual(visit.schedule_version, 2)
+        self.assertEqual(audit_events.count(), 1)
+
     def test_reschedule_keeps_original_until_staff_confirm(self):
         machine, tech = self.machine_and_technician()
         start = (timezone.now() + timedelta(days=4)).replace(
@@ -877,6 +953,19 @@ class PortalTests(APITestCase):
         self.post(action, times)
         visit.refresh_from_db()
         self.assertEqual((visit.scheduled_start, visit.schedule_version), (alt, 2))
+        event = m.AuditEvent.objects.get(
+            action="visit.rescheduled", model_label="web.ServiceAppointment", record_id=visit.pk,
+        )
+        self.assertEqual((event.actor, event.source), (self.staff, "api"))
+        self.assertEqual(event.changes, {
+            "scheduled_start": {"from": start.isoformat(), "to": alt.isoformat()},
+            "scheduled_end": {
+                "from": (start + timedelta(hours=1)).isoformat(),
+                "to": (alt + timedelta(hours=1)).isoformat(),
+            },
+            "schedule_version": 2,
+            "reschedule_request_id": r["id"],
+        })
 
     def test_ledger_statement_dashboard_and_chat_agree(self):
         from customer.chat import context

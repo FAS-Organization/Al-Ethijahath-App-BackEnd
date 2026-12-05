@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 
+from web.appointment_schedule import OPEN_RESCHEDULE_STATUSES as OPEN, record_schedule_change
 from web.models import (
     AMCEquipmentCoverage,
     AMCMonthlySummary,
@@ -21,8 +22,6 @@ from .ledger import staff_region
 from .permissions import IsCustomer
 from .records import fields, inspections_for, quotes_for, visit_row
 from .sharing import audit, value
-
-OPEN = ("pending", "alternative")
 
 
 def row_data(r):
@@ -294,6 +293,7 @@ def review(request, pk):
             or v.status not in ("planned", "confirmed")
         ):
             raise ValidationError("Confirm an exact future time on the agreed date.")
+        previous_times = (v.scheduled_start, v.scheduled_end)
         v.scheduled_start, v.scheduled_end, v.status = start, end, "confirmed"
         v.schedule_version += 1
         v.save(
@@ -305,6 +305,10 @@ def review(request, pk):
                 "updated_at",
             ]
         )
+        if previous_times != (start, end):
+            record_schedule_change(
+                request.user, v, previous_times, source="api", request_id=r.pk,
+            )
         r.status = "accepted"
     else:
         r.status = "rejected"
