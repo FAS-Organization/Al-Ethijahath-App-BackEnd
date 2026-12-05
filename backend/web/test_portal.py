@@ -331,6 +331,35 @@ class PortalTests(APITestCase):
         self.assertEqual(page.context["cl"].result_count, 0)
         self.assertNotContains(page, "Your staff account needs an employee profile")
 
+    def test_record_labels_appear_in_admin_headings_history_and_related_fields(self):
+        machine, tech = self.machine_and_technician()
+        start = timezone.now() + timedelta(days=2)
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=tech, purpose="maintenance",
+            scheduled_start=start, scheduled_end=start + timedelta(hours=1),
+        )
+        reschedule = m.RescheduleRequest.objects.create(
+            appointment=visit, requested_by=self.owner, original_start=visit.scheduled_start,
+            original_end=visit.scheduled_end, appointment_version=visit.schedule_version,
+            proposed_date=(start + timedelta(days=1)).date(), reason="Site unavailable",
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        label = f"{machine.reference} · Maintenance ·"
+        visit_routes = (
+            reverse("admin:web_serviceappointment_changelist"),
+            reverse("admin:web_serviceappointment_change", args=[visit.pk]),
+            reverse("admin:web_serviceappointment_history", args=[visit.pk]),
+            reverse("admin:web_reschedulerequest_changelist"),
+            reverse("admin:web_reschedulerequest_change", args=[reschedule.pk]),
+        )
+        for url in visit_routes:
+            with self.subTest(url=url):
+                page = browser.get(url)
+                self.assertContains(page, label)
+                self.assertNotContains(page, f"ServiceAppointment object ({visit.pk})")
+                self.assertNotContains(page, f"RescheduleRequest object ({reschedule.pk})")
+
     def test_admin_tablet_selects_authorized_signer_and_current_pdf(self):
         from web.publication import publish
 

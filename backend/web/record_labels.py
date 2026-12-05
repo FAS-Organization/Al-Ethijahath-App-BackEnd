@@ -1,4 +1,4 @@
-"""Readable labels for Django admin lists and related-record fields."""
+"""Readable names for records and the relations needed to display them."""
 
 from zoneinfo import ZoneInfo
 
@@ -116,5 +116,5 @@ RECORD_LABELS = {
         f"{r.policy.get_reminder_type_display()} · "
         f"{timezone.localdate(r.scheduled_at):%d %b %Y} · {r.get_status_display()} · #{r.pk}"
     )),
-    m.AuditEvent: ((), lambda r: f"{r.action} · {r.model_label} #{r.record_id}"),
+    m.AuditEvent: ((), str),
 }

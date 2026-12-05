@@ -11,12 +11,12 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
 from . import models as m
-from .admin_labels import RECORD_LABELS
 from .appointment_schedule import (
     OPEN_RESCHEDULE_STATUSES,
     SCHEDULE_TIME_FIELDS,
     record_schedule_change,
 )
+from .record_labels import RECORD_LABELS
 from .related_choices import DEPENDENCIES, dependent_form
 
 

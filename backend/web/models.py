@@ -202,6 +202,15 @@ class Record(models.Model):
     class Meta:
         abstract = True
 
+    def __str__(self):
+        if not self._state.adding:
+            from .record_labels import RECORD_LABELS
+
+            label = RECORD_LABELS.get(type(self))
+            if label is not None:
+                return label[1](self)
+        return super().__str__()
+
 
 class Region(Record):
     name = models.CharField(max_length=100, unique=True)
@@ -1913,6 +1922,9 @@ class AuditEvent(models.Model):
         indexes = [models.Index(fields=["model_label", "record_id"])]
         # Append-only enforcement and write authorization belong in service/admin
         # code and, where required, restricted DB roles/triggers.
+
+    def __str__(self):
+        return f"{self.action} · {self.model_label} #{self.record_id}"
 
 
 class CustomerApprover(Record):
