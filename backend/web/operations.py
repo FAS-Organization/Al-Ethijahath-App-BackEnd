@@ -138,6 +138,14 @@ def submit_report(request, kind, pk):
     require_assigned_technician(request.user, report)
     if report.status != "draft" or getattr(report, "purpose", "customer") != "customer":
         raise serializers.ValidationError("Only a draft customer report can be submitted.")
+    # Lock the accepted assignment through submission so a concurrent
+    # reassignment cannot change its status between validation and publication.
+    if not m.JobAssignment.objects.select_for_update().filter(
+        pk=report.assignment_id, status=m.JobAssignment.Status.ACCEPTED,
+    ).exists():
+        raise serializers.ValidationError({
+            "assignment": "Select a matching accepted assignment on the report and save it before submitting.",
+        })
     report.status, report.submitted_at = "pending_approval", timezone.now()
     checked(report)
     publish(request.user, kind, report.pk)

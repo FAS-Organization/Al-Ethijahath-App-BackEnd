@@ -221,6 +221,58 @@ class PortalTests(APITestCase):
                 self.assertEqual(form["assignment"].value(), assignment.pk)
                 self.assertEqual(list(form.fields["assignment"].queryset), [assignment])
 
+    def test_report_submission_requires_an_accepted_assignment_but_drafts_do_not(self):
+        machine, tech = self.machine_and_technician()
+        self.client.force_authenticate(tech.user)
+        browser = Client()
+        browser.force_login(tech.user)
+        now = timezone.now()
+        for kind, model, purpose, form_fields in (
+            ("inspection", m.InspectionReport, "inspection", {
+                "purpose": "customer", "inspected_at_0": now.date().isoformat(),
+                "inspected_at_1": "10:00:00",
+            }),
+            ("completion", m.JobCompletionCard, "repair", {
+                "completed_at_0": now.date().isoformat(), "completed_at_1": "10:00:00",
+                "work_summary": "Test repair", "final_condition": "Operational",
+            }),
+        ):
+            with self.subTest(kind=kind):
+                assignment = m.JobAssignment.objects.create(
+                    job_equipment=machine, technician=tech, purpose=purpose, assigned_by=self.staff,
+                )
+                add_url = reverse(f"admin:web_{model._meta.model_name}_add")
+                response = browser.post(add_url, {
+                    **form_fields, "job_equipment": machine.pk, "technician": tech.pk,
+                    "version": 1, "assignment": "",
+                })
+                self.assertEqual(response.status_code, 302)
+                report = model.objects.get(job_equipment=machine)
+                self.assertIsNone(report.assignment_id)
+                submit_url = reverse("portal-workflow", args=[f"{kind}-submit", report.pk])
+                api_url = S + f"reports/{kind}/{report.pk}/submit/"
+
+                self.assertContains(browser.post(submit_url), "Select a matching accepted assignment")
+                self.assertIn("assignment", self.post(api_url, {}, 400)["errors"])
+                report.refresh_from_db()
+                self.assertEqual(report.status, "draft")
+                self.assertIsNone(report.submitted_at)
+                self.assertFalse(report.pdfs.exists())
+
+                report.assignment = assignment
+                report.save(update_fields=["assignment"])
+                self.post(api_url, {}, 403)
+                report.refresh_from_db()
+                self.assertEqual(report.status, "draft")
+
+                assignment.status = "accepted"
+                assignment.responded_at = now
+                assignment.save(update_fields=["status", "responded_at"])
+                self.assertEqual(browser.post(submit_url).status_code, 302)
+                report.refresh_from_db()
+                self.assertEqual(report.status, "pending_approval")
+                self.assertTrue(report.pdfs.filter(status="ready").exists())
+
     def test_staff_admin_actions_search_and_profile_notice(self):
         call_command("configure_portal_roles", stdout=StringIO())
         tech_user = m.User.objects.create_user(
