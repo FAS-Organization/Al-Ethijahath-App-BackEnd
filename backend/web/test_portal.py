@@ -1101,6 +1101,74 @@ class PortalTests(APITestCase):
         self.post(signature_url, {"technician_signature": image()}, 400, fmt="multipart")
         self.assertContains(browser.get(old_form), "Replaced by v3")
 
+    def test_repair_assignment_shares_only_the_approved_quotation_inspection(self):
+        report = self.report()
+        m.InspectionFinding.objects.create(
+            report=report, component="Hydraulic hose", condition="damaged", proposed_action="replace",
+        )
+        self.signed(report)
+        quote = self.quote(report)
+        newer = m.InspectionReport.objects.create(
+            job_equipment=report.job_equipment, technician=report.technician,
+            purpose="customer", version=2, status="approved", inspected_at=timezone.now(),
+            remarks="Newer inspection only",
+        )
+        call_command("configure_portal_roles", stdout=StringIO())
+        tech_user = m.User.objects.create_user(
+            "repair-reader@example.com", is_staff=True, is_active=True, account_status="active",
+        )
+        tech_user.groups.add(Group.objects.get(name="Technician"))
+        tech = m.EmployeeProfile.objects.create(user=tech_user, region=self.r, employee_id="REPAIR-READER")
+        assignment = m.JobAssignment.objects.create(
+            job_equipment=report.job_equipment, technician=tech, purpose="repair", assigned_by=self.staff,
+        )
+        other_job_machine = m.JobEquipment.objects.create(
+            job=self.job(), equipment=self.e, suffix="A", assigned_technician=tech,
+        )
+        other_assignment = m.JobAssignment.objects.create(
+            job_equipment=other_job_machine, technician=tech, purpose="repair",
+            assigned_by=self.staff, status="accepted", responded_at=timezone.now(),
+        )
+        assignment_url = reverse("admin:web_jobassignment_change", args=[assignment.pk])
+        report_url = reverse("portal-repair-inspection", args=[assignment.pk])
+        pdf_url = reverse("portal-repair-inspection-pdf", args=[assignment.pk])
+        browser = Client()
+        browser.force_login(tech_user)
+        self.assertNotContains(browser.get(assignment_url), report_url)
+        self.assertEqual(browser.get(report_url).status_code, 404)
+        assignment.status, assignment.responded_at = "accepted", timezone.now()
+        assignment.save(update_fields=["status", "responded_at"])
+        self.assertEqual(browser.get(report_url).status_code, 404)
+
+        quote.status, quote.decided_at = "approved", timezone.now()
+        quote.save(update_fields=["status", "decided_at"])
+        self.assertContains(browser.get(assignment_url), report_url)
+        page = browser.get(report_url)
+        self.assertContains(page, "Inspection v1")
+        self.assertContains(page, "Hydraulic hose")
+        self.assertNotContains(page, newer.remarks)
+        self.assertContains(page, pdf_url)
+        self.assertEqual(browser.post(report_url).status_code, 405)
+        response = browser.get(pdf_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
+        self.assertIn("private", response["Cache-Control"])
+        other_url = reverse("portal-repair-inspection", args=[other_assignment.pk])
+        self.assertEqual(browser.get(other_url).status_code, 404)
+
+        browser.force_login(self.staff)
+        self.assertEqual(browser.get(report_url).status_code, 404)
+        self.assertEqual(browser.get(pdf_url).status_code, 404)
+        self.assertEqual(browser.get(
+            reverse("admin:web_inspectionreport_change", args=[report.pk])
+        ).status_code, 200)
+        browser.force_login(tech_user)
+        assignment.status = "reassigned"
+        assignment.save(update_fields=["status"])
+        self.assertNotContains(browser.get(assignment_url), report_url)
+        self.assertEqual(browser.get(report_url).status_code, 404)
+        self.assertEqual(browser.get(pdf_url).status_code, 404)
+
     def test_admin_quotation_revision_copies_lines_and_supersedes_only_on_issue(self):
         report = self.report()
         self.signed(report)

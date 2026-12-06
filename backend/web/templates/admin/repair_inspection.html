@@ -1,0 +1,23 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+<p><a href="{{ assignment_url }}">Back to assignment</a></p>
+<h2>{{ assignment.job_equipment.reference }} · Inspection v{{ report.version }}</h2>
+<p>Inspected {{ report.inspected_at }}</p>
+{% if report.remarks %}<p>{{ report.remarks|linebreaksbr }}</p>{% endif %}
+{% if pdf_url %}<p><a href="{{ pdf_url }}">Download approved inspection PDF</a></p>{% endif %}
+{% if findings is not None %}
+    <h2>Findings</h2>
+    <ul>
+    {% for finding in findings %}
+        <li>
+            <strong>{{ finding.component }}</strong>{% if finding.part_number %} ({{ finding.part_number }}){% endif %}
+            · {{ finding.get_condition_display }} · {{ finding.get_proposed_action_display }} · Qty {{ finding.quantity }}
+            {% if finding.description %}<br>{{ finding.description|linebreaksbr }}{% endif %}
+        </li>
+    {% empty %}
+        <li>No findings recorded.</li>
+    {% endfor %}
+    </ul>
+{% endif %}
+{% endblock %}

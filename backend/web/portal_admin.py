@@ -876,6 +876,18 @@ class AssignmentAdmin(ReadOnlyOperations):
     )
     list_select_related = ("job_equipment", "technician__user")
 
+    def staff_actions(self, request, obj):
+        from .repair_inspection import approved_inspection
+
+        actions = super().staff_actions(request, obj)
+        if obj is None or approved_inspection(request.user, obj) is None:
+            return actions
+        report_link = format_html(
+            '<a href="{}">View inspection report</a>',
+            reverse("portal-repair-inspection", args=[obj.pk]),
+        )
+        return format_html("{} · {}", actions, report_link) if actions else report_link
+
     @admin.display(description="Work status", ordering="job_equipment__status")
     def work_status(self, obj):
         return obj.job_equipment.get_status_display()

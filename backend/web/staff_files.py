@@ -31,12 +31,15 @@ def download(request, kind, pk, field):
     if not request.user.has_perm("web.view_" + model._meta.model_name):
         raise PermissionDenied()
     obj = get_object_or_404(scoped(model.objects.all(), request.user), pk=pk)
-    handle = getattr(obj, field)
+    return file_response(getattr(obj, field), labels[field])
+
+
+def file_response(handle, label):
     if not handle:
         raise Http404
     try:
         response = FileResponse(
-            handle.open("rb"), as_attachment=True, filename=labels[field] + Path(handle.name).suffix
+            handle.open("rb"), as_attachment=True, filename=label + Path(handle.name).suffix
         )
     except FileNotFoundError as exc:
         raise Http404 from exc

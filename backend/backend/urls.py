@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from web import dispatch, operations, staff_files, staff_forms
+from web import dispatch, operations, repair_inspection, staff_files, staff_forms
 from web.publication import publish_view
 from customer import decisions, schedule
 from customer.ledger import issue_credit_note
@@ -11,6 +11,17 @@ urlpatterns = [
     path("api/v1/staff/services/<int:pk>/assign/", dispatch.assign),
     path("api/v1/staff/services/<int:pk>/progress/", dispatch.progress),
     path("api/v1/staff/assignments/<int:pk>/respond/", dispatch.respond),
+    path(
+        "admin/repair-inspection/<int:pk>/",
+        admin.site.admin_view(repair_inspection.view),
+        name="portal-repair-inspection",
+    ),
+    path(
+        "admin/repair-inspection/<int:pk>/pdf/",
+        admin.site.admin_view(repair_inspection.view),
+        {"pdf": True},
+        name="portal-repair-inspection-pdf",
+    ),
     path(
         "admin/appointment-overlap/",
         admin.site.admin_view(staff_forms.appointment_overlap),
