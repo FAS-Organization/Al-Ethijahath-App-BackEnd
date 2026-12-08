@@ -427,6 +427,27 @@ class InspectionStatusFilter(admin.SimpleListFilter):
 
 
 class InspectionAdmin(ReportAdmin):
+    list_display = (
+        "inspection_reference", "purpose", "inspection_status", "job_company",
+        "job_site", "equipment_name", "staff_actions",
+    )
+
+    @admin.display(description="Report", ordering="job_equipment__job_id")
+    def inspection_reference(self, obj):
+        return f"{obj.job_equipment.reference} · v{obj.version}"
+
+    @admin.display(description="Company", ordering="job_equipment__job__company__name")
+    def job_company(self, obj):
+        return obj.job_equipment.job.company.name
+
+    @admin.display(description="Job site", ordering="job_equipment__job__site__name")
+    def job_site(self, obj):
+        return obj.job_equipment.job.site.name
+
+    @admin.display(description="Equipment", ordering="job_equipment__equipment__serial_number")
+    def equipment_name(self, obj):
+        return str(obj.job_equipment.equipment)
+
     list_filter = (InspectionStatusFilter,)
 
     @property

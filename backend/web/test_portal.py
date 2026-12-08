@@ -425,9 +425,19 @@ class PortalTests(APITestCase):
         for name in ("web_servicejob_changelist", "web_jobequipment_add"):
             page = browser.get(reverse("admin:" + name))
             self.assertContains(page, f"Job {machine.job_id} · {place}")
-        for name in ("web_inspectionreport_changelist", "web_inspectionreport_change"):
-            url = reverse("admin:" + name, args=[report.pk] if name.endswith("change") else [])
-            self.assertContains(browser.get(url), f"{place} · {self.e}")
+        page = browser.get(reverse("admin:web_inspectionreport_changelist"))
+        for column, value in (
+            ("inspection_reference", f"{machine.reference} · v1"),
+            ("purpose", report.get_purpose_display()),
+            ("inspection_status", report.get_status_display()),
+            ("job_company", self.co.name),
+            ("job_site", self.site.name),
+            ("equipment_name", str(self.e)),
+        ):
+            self.assertContains(page, f'field-{column}')
+            self.assertContains(page, value)
+        url = reverse("admin:web_inspectionreport_change", args=[report.pk])
+        self.assertContains(browser.get(url), f"{place} · {self.e}")
         # Rendering the list and choice labels must reuse the preloaded context.
         report = m.InspectionReport.objects.select_related(
             *ADMIN_LABELS[m.InspectionReport][0]
