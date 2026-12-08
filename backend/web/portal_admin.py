@@ -1009,7 +1009,12 @@ class AppointmentAdmin(ScopedAdmin):
 
 class EquipmentAdmin(ScopedAdmin):
     search_fields = ("serial_number", "customer_asset_number", "model_name", "brand", "company__name")
-    list_filter = ("is_retired",)
+    list_display = ("__str__", "company_name")
+    list_filter = (("company", admin.RelatedOnlyFieldListFilter), "is_retired")
+
+    @admin.display(description="Company", ordering="company__name")
+    def company_name(self, obj):
+        return obj.company.name
 
 
 ADMIN_CLASSES = {

@@ -32,6 +32,9 @@ def _approval_label(row):
 
 # The related fields are loaded with the rows used to render each label.
 RECORD_LABELS = {
+    m.Equipment: (("equipment_type", "company"), lambda r: (
+        f"{r} · {r.company.name}"
+    )),
     m.DocumentTemplate: ((), lambda r: (
         f"{r.get_document_type_display()} · v{r.version} · "
         f"{'Active' if r.is_active else 'Inactive'}"
