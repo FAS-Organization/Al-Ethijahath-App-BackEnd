@@ -18,6 +18,7 @@ DEPENDENCIES = {
     m.JobCompletionCard: {"assignment": ("job_equipment", "technician")},
     m.ServiceAppointment: {"assignment": ("job_equipment", "technician", "purpose")},
     m.QuotationLine: {"finding": ("quotation",)},
+    m.Invoice: {"job": ("company",)},
     m.InvoiceLine: {"job_equipment": ("invoice",), "quotation_line": ("job_equipment",)},
     m.PendingServiceCharge: {"invoice_line": ("job_equipment", "amount")},
     m.EmailApprovalSubmission: {
@@ -28,6 +29,8 @@ DEPENDENCIES = {
 
 def eligible(model, child, rows, parents, instance):
     first = parents[0]
+    if model is m.Invoice and child == "job":
+        return rows.filter(company_id=first.pk)
     if model is m.CustomerSite:
         return rows.filter(pk=first.region_id) if first.region_id else rows
     if model is m.ServiceJob and child == "region":
