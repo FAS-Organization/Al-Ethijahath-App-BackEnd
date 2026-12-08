@@ -27,6 +27,16 @@ DEPENDENCIES = {
         "finding": ("job_equipment",),
         "completion_card": ("job_equipment",),
     },
+    m.InternalPurchaseReport: {
+        "inspection_report": ("job_equipment",),
+        "assignment": ("job_equipment",),
+        "technician": ("assignment",),
+        "reconciled_quotation": ("job_equipment",),
+    },
+    m.InternalPurchaseReportLine: {
+        "finding": ("report",),
+        "previous_line": ("report",),
+    },
     m.QuotationLine: {"finding": ("quotation",)},
     m.Invoice: {
         "job": ("company",),
@@ -72,6 +82,15 @@ def eligible(model, child, rows, parents, instance):
         if len(parents) == 2:
             rows = rows.filter(technician=parents[1])
         return rows
+    if model is m.InternalPurchaseReport:
+        rows = rows.filter(job_equipment=first)
+        if child == "assignment":
+            return rows.filter(purpose=m.JobAssignment.Purpose.INSPECTION)
+        if child == "reconciled_quotation":
+            return rows.filter(status=m.Quotation.Status.APPROVED)
+        return rows
+    if model is m.InternalPurchaseReportLine and child == "previous_line":
+        return rows.filter(report_id=first.previous_version_id)
     if child == "assignment":
         purpose = "inspection" if parents[1] == "inspection" else "repair"
         return rows.filter(job_equipment=first, purpose=purpose)
@@ -146,6 +165,8 @@ def dependent_form(base, model, request):
                     if assignment is not None:
                         field.queryset = field.queryset.filter(pk=assignment.technician_id)
                         widget.attrs["data-select-sole"] = "yes"
+                    elif model is m.InternalPurchaseReport:
+                        field.queryset = field.queryset.none()
                     continue
 
                 if model in (m.Invoice, m.Quotation) and child == "currency":
