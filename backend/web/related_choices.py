@@ -17,6 +17,13 @@ DEPENDENCIES = {
     m.InspectionReport: {"assignment": ("job_equipment", "technician")},
     m.JobCompletionCard: {"assignment": ("job_equipment", "technician")},
     m.ServiceAppointment: {"assignment": ("job_equipment", "technician", "purpose")},
+    m.Quotation: {"region": ("job_equipment",), "currency": ("job_equipment",)},
+    m.CompletionWorkItem: {"finding": ("card",)},
+    m.ServiceAttachment: {
+        "update": ("job_equipment",),
+        "finding": ("job_equipment",),
+        "completion_card": ("job_equipment",),
+    },
     m.QuotationLine: {"finding": ("quotation",)},
     m.Invoice: {
         "job": ("company",),
@@ -31,14 +38,26 @@ DEPENDENCIES = {
 }
 
 
+def source_region_id(source):
+    if isinstance(source, m.JobEquipment):
+        return source.job.region_id
+    return source.region_id
+
+
 def eligible(model, child, rows, parents, instance):
     first = parents[0]
     if model is m.Invoice and child == "job":
         return rows.filter(company_id=first.pk)
     if model is m.CustomerSite:
         return rows.filter(pk=first.region_id) if first.region_id else rows
-    if model in (m.ServiceJob, m.Invoice) and child == "region":
-        return rows.filter(pk=first.region_id)
+    if model in (m.ServiceJob, m.Invoice, m.Quotation) and child == "region":
+        return rows.filter(pk=source_region_id(first))
+    if model is m.CompletionWorkItem:
+        return rows.filter(report__job_equipment_id=first.job_equipment_id)
+    if model is m.ServiceAttachment:
+        if child == "finding":
+            return rows.filter(report__job_equipment=first)
+        return rows.filter(job_equipment=first)
     if child in ("site", "current_site", "equipment"):
         company_id = first.company_id if child == "equipment" else first.pk
         return rows.filter(company_id=company_id)
@@ -113,17 +132,25 @@ def dependent_form(base, model, request):
                         except (ValueError, TypeError, OverflowError):
                             value = None
                     parents.append(value)
-                if model is m.Invoice and child == "currency":
-                    job = parents[0]
+                if model in (m.Invoice, m.Quotation) and child == "currency":
+                    source = parents[0]
                     currency = None
-                    if job is not None:
+                    if source is not None:
                         currency = self.fields["region"].queryset.filter(
-                            pk=job.region_id
+                            pk=source_region_id(source)
                         ).values_list("currency", flat=True).first()
+                    currencies = {currency}
+                    if (
+                        model is m.Quotation
+                        and not self.is_bound
+                        and source is not None
+                        and source.pk == self.instance.job_equipment_id
+                    ):
+                        currencies.add(self.instance.currency)
                     field.choices = [
                         (value, label)
                         for value, label in field.choices
-                        if not value or value == currency
+                        if not value or value in currencies
                     ]
                     continue
 
