@@ -18,7 +18,11 @@ DEPENDENCIES = {
     m.JobCompletionCard: {"assignment": ("job_equipment", "technician")},
     m.ServiceAppointment: {"assignment": ("job_equipment", "technician", "purpose")},
     m.QuotationLine: {"finding": ("quotation",)},
-    m.Invoice: {"job": ("company",)},
+    m.Invoice: {
+        "job": ("company",),
+        "region": ("job",),
+        "currency": ("job",),
+    },
     m.InvoiceLine: {"job_equipment": ("invoice",), "quotation_line": ("job_equipment",)},
     m.PendingServiceCharge: {"invoice_line": ("job_equipment", "amount")},
     m.EmailApprovalSubmission: {
@@ -33,7 +37,7 @@ def eligible(model, child, rows, parents, instance):
         return rows.filter(company_id=first.pk)
     if model is m.CustomerSite:
         return rows.filter(pk=first.region_id) if first.region_id else rows
-    if model is m.ServiceJob and child == "region":
+    if model in (m.ServiceJob, m.Invoice) and child == "region":
         return rows.filter(pk=first.region_id)
     if child in ("site", "current_site", "equipment"):
         company_id = first.company_id if child == "equipment" else first.pk
@@ -95,7 +99,7 @@ def dependent_form(base, model, request):
                 field = self.fields[child]
                 widget = getattr(field.widget, "widget", field.widget)
                 widget.attrs["data-depends-on"] = " ".join(names)
-                if child == "region":
+                if child in ("region", "currency"):
                     widget.attrs["data-select-sole"] = "yes"
                 parents = []
                 for name in names:
@@ -109,6 +113,20 @@ def dependent_form(base, model, request):
                         except (ValueError, TypeError, OverflowError):
                             value = None
                     parents.append(value)
+                if model is m.Invoice and child == "currency":
+                    job = parents[0]
+                    currency = None
+                    if job is not None:
+                        currency = self.fields["region"].queryset.filter(
+                            pk=job.region_id
+                        ).values_list("currency", flat=True).first()
+                    field.choices = [
+                        (value, label)
+                        for value, label in field.choices
+                        if not value or value == currency
+                    ]
+                    continue
+
                 rows = field.queryset
                 choices = (eligible(model, child, rows, parents, self.instance)
                            if all(p is not None and p != "" for p in parents) else rows.none())
