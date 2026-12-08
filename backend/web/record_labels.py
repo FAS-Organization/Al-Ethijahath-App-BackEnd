@@ -30,8 +30,13 @@ def _approval_label(row):
     return f"{reference} · {row.get_signer_role_display()} · {row.get_decision_display()}"
 
 
+def _invoice_label(invoice):
+    return f"{invoice} · Job {invoice.job_id} · {invoice.job.site.name}"
+
+
 # The related fields are loaded with the rows used to render each label.
 RECORD_LABELS = {
+    m.Invoice: (("job__site",), _invoice_label),
     m.Equipment: (("equipment_type", "company"), lambda r: (
         f"{r} · {r.company.name}"
     )),
@@ -91,8 +96,8 @@ RECORD_LABELS = {
     m.QuotationLine: (("quotation",), lambda r: (
         f"{r.quotation} · {r.description[:70]} · Line #{r.pk}"
     )),
-    m.InvoiceLine: (("invoice",), lambda r: (
-        f"{r.invoice} · {r.description[:70]} · Line #{r.pk}"
+    m.InvoiceLine: (("invoice__job__site",), lambda r: (
+        f"{_invoice_label(r.invoice)} · {r.description[:70]} · Line #{r.pk}"
     )),
     m.QuoteEmailRequest: (("document",), lambda r: (
         f"{r.document.document_number} · Email request #{r.pk}"
