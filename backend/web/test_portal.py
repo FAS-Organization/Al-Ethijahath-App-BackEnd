@@ -414,6 +414,27 @@ class PortalTests(APITestCase):
         self.assertEqual(page.context["cl"].result_count, 0)
         self.assertNotContains(page, "Your staff account needs an employee profile")
 
+    def test_admin_job_and_inspection_context(self):
+        from web.admin_labels import ADMIN_LABELS, staff_label
+
+        report = self.report()
+        machine = report.job_equipment
+        place = f"{self.co.name} · {self.site.name}"
+        browser = Client()
+        browser.force_login(self.staff)
+        for name in ("web_servicejob_changelist", "web_jobequipment_add"):
+            page = browser.get(reverse("admin:" + name))
+            self.assertContains(page, f"Job {machine.job_id} · {place}")
+        for name in ("web_inspectionreport_changelist", "web_inspectionreport_change"):
+            url = reverse("admin:" + name, args=[report.pk] if name.endswith("change") else [])
+            self.assertContains(browser.get(url), f"{place} · {self.e}")
+        # Rendering the list and choice labels must reuse the preloaded context.
+        report = m.InspectionReport.objects.select_related(
+            *ADMIN_LABELS[m.InspectionReport][0]
+        ).get(pk=report.pk)
+        with self.assertNumQueries(0):
+            self.assertIn(f"{machine.reference} · Customer inspection · v1", staff_label(report))
+
     def test_record_labels_appear_in_admin_headings_history_and_related_fields(self):
         machine, tech = self.machine_and_technician()
         start = timezone.now() + timedelta(days=2)

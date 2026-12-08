@@ -17,7 +17,7 @@ from .appointment_schedule import (
     record_schedule_change,
 )
 from .inspection_state import FINALIZED_INTERNAL, inspection_status_label, is_finalized_internal
-from .record_labels import RECORD_LABELS
+from .admin_labels import ADMIN_LABELS, staff_label
 from .related_choices import DEPENDENCIES, dependent_form
 
 
@@ -180,15 +180,20 @@ class ScopedAdmin(admin.ModelAdmin):
 
     def get_queryset(self, request):
         rows = scoped(super().get_queryset(request), request.user)
-        if self.model in RECORD_LABELS:
-            related_fields, _ = RECORD_LABELS[self.model]
+        if self.model in ADMIN_LABELS:
+            related_fields, _ = ADMIN_LABELS[self.model]
             if related_fields:
                 return rows.select_related(*related_fields)
         return rows
 
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        if obj is not None:
+            context["subtitle"] = staff_label(obj)
+        return super().render_change_form(request, context, add, change, form_url, obj)
+
     def get_list_display(self, request):
         columns = super().get_list_display(request)
-        if self.model in RECORD_LABELS:
+        if self.model in ADMIN_LABELS:
             return tuple(
                 "record_label" if column in ("__str__", "id") else column
                 for column in columns
@@ -197,7 +202,7 @@ class ScopedAdmin(admin.ModelAdmin):
 
     @admin.display(description="Record")
     def record_label(self, obj):
-        _, label = RECORD_LABELS[self.model]
+        _, label = ADMIN_LABELS[self.model]
         return label(obj)
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
@@ -205,8 +210,8 @@ class ScopedAdmin(admin.ModelAdmin):
         rows = kwargs.get("queryset", model._default_manager.all())
         kwargs["queryset"] = scoped(rows, request.user)
         field = super().formfield_for_foreignkey(db_field, request, **kwargs)
-        if model in RECORD_LABELS and type(field) is forms.ModelChoiceField:
-            related_fields, label = RECORD_LABELS[model]
+        if model in ADMIN_LABELS and type(field) is forms.ModelChoiceField:
+            related_fields, label = ADMIN_LABELS[model]
             if related_fields:
                 field.queryset = field.queryset.select_related(*related_fields)
             field.label_from_instance = label
@@ -345,7 +350,7 @@ def inspection_replacement_notice(report, *, signing_link=True):
 class ReportAdmin(WorkflowAdmin):
     job_reference_fields = ("job_equipment__job_id", "job_equipment__suffix")
     search_fields = ("job_equipment__equipment__serial_number", "technician__user__email",
-                     "job_equipment__job__company__name")
+                     "job_equipment__job__company__name", "job_equipment__job__site__name")
     list_filter = ("status",)
 
     kind = "inspection"
@@ -504,10 +509,7 @@ class QuotationInspectionChoiceField(forms.ModelChoiceField):
     widget = QuotationInspectionSelect
 
     def label_from_instance(self, report):
-        return (
-            f"{report.job_equipment.reference} · "
-            f"v{report.version} · {report.get_status_display()}"
-        )
+        return staff_label(report)
 
 
 class QuoteAdmin(CommercialAdmin):
@@ -533,7 +535,7 @@ class QuoteAdmin(CommercialAdmin):
                     purpose=m.InspectionReport.Purpose.CUSTOMER,
                     status__in=(m.DocumentStatus.APPROVED, m.DocumentStatus.SUPERSEDED),
                 )
-                .select_related("job_equipment")
+                .select_related(*ADMIN_LABELS[m.InspectionReport][0])
                 .order_by("status", "-version", "-pk")
             )
 
@@ -798,10 +800,7 @@ class MachineAdmin(WorkflowAdmin):
                 )
 
         def coverage_label(coverage):
-            label = (
-                f"{coverage.contract.contract_number} · {coverage.internal_reference} · "
-                f"{coverage.start_date:%d %b %Y} to {coverage.end_date:%d %b %Y}"
-            )
+            label = staff_label(coverage)
 
             if visit_date is None:
                 return label

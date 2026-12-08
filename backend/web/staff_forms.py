@@ -18,6 +18,7 @@ from django.views.decorators.http import require_GET
 from customer import decisions, ledger, rentals, schedule
 from . import models as m
 from . import dispatch, operations, publication, revisions
+from .admin_labels import ADMIN_LABELS, staff_label
 from .appointment_schedule import ACTIVE_APPOINTMENT_STATUSES
 from .portal_admin import (
     inspection_replacement_notice,
@@ -450,13 +451,17 @@ def set_record_choices(form, obj, user):
             f"{obj.currency} {row.amount:.2f} · {timezone.localdate(row.paid_at):%d %b %Y}"
         )
     elif isinstance(form, AddPendingCharges):
-        form.fields["charges"].queryset = operations.available_pending_charges(obj).select_related(
-            "job_equipment",
+        field = form.fields["charges"]
+        field.label_from_instance = staff_label
+        field.queryset = operations.available_pending_charges(obj).select_related(
+            *ADMIN_LABELS[m.PendingServiceCharge][0],
         )
     elif isinstance(form, RemovePendingChargeLines):
-        form.fields["lines"].queryset = obj.lines.filter(
+        field = form.fields["lines"]
+        field.label_from_instance = staff_label
+        field.queryset = obj.lines.filter(
             pendingservicecharge__isnull=False,
-        ).select_related("invoice")
+        ).select_related(*ADMIN_LABELS[m.InvoiceLine][0])
 
 
 def tablet_context(form, report, user, kind):
@@ -630,6 +635,7 @@ def workflow(request, task, pk):
                     **admin.site.each_context(request),
                     "title": "Inspection report replaced",
                     "object": obj,
+                    "record_label": staff_label(obj),
                     "replacement_notice": notice,
                     "record_url": record_url,
                 },
@@ -706,6 +712,7 @@ def workflow(request, task, pk):
             **admin.site.each_context(request),
             "title": title,
             "object": obj,
+            "record_label": staff_label(obj),
             "form": form,
             "evidence": evidence,
             "tablet": tablet,

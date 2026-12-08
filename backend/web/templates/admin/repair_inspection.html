@@ -3,6 +3,7 @@
 {% block content %}
 <p><a href="{{ assignment_url }}">Back to assignment</a></p>
 <h2>{{ assignment.job_equipment.reference }} · Inspection v{{ report.version }}</h2>
+<p>{{ machine_context }}</p>
 <p>Inspected {{ report.inspected_at }}</p>
 {% if report.remarks %}<p>{{ report.remarks|linebreaksbr }}</p>{% endif %}
 {% if pdf_url %}<p><a href="{{ pdf_url }}">Download approved inspection PDF</a></p>{% endif %}

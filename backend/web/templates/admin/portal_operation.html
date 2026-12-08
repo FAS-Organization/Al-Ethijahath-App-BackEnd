@@ -6,7 +6,7 @@
     {% if task == "visit-review" %}{{ form.media }}{% endif %}
 {% endblock %}
 {% block content %}
-<p>{{ object }}</p>
+<p>{{ record_label }}</p>
 {% if record_url %}<p><a href="{{ record_url }}">Back to record</a></p>{% endif %}
 {% if tablet %}
     <p>Job equipment {{ tablet.reference }} · Report version {{ tablet.version }}</p>

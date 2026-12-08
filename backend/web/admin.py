@@ -290,7 +290,7 @@ class CustomerCompanyAdmin(ScopedAdmin):
 
 @admin.register(models.CreditNote)
 class CreditNoteAdmin(ScopedAdmin):
-    list_display = ("number", "invoice", "amount", "issued_at", "created_by")
+    list_display = ("record_label", "amount", "issued_at", "created_by")
     fields = ("invoice", "number", "amount", "reason")
     search_fields = ("number", "invoice__number", "invoice__company__name")
 

@@ -7,6 +7,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_safe
 
 from . import models as m
+from .admin_labels import machine_description
 from .portal_admin import scoped
 from .staff_files import file_response
 
@@ -62,6 +63,7 @@ def view(request, pk, *, pdf=False):
         **admin.site.each_context(request),
         "title": "Approved inspection report",
         "report": report,
+        "machine_context": machine_description(report.job_equipment),
         "assignment": assignment,
         "assignment_url": reverse("admin:web_jobassignment_change", args=[pk]),
         "findings": report.findings.all() if user.has_perm("web.view_inspectionfinding") else None,

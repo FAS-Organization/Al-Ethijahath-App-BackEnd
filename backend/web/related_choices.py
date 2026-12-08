@@ -192,11 +192,6 @@ def dependent_form(base, model, request):
                     continue
 
                 rows = field.queryset
-                if child == "assignment" and "technician" in rules:
-                    rows = rows.select_related("job_equipment", "technician__user")
-                    field.label_from_instance = lambda assignment: (
-                        f"{assignment} · {assignment.get_status_display()} · #{assignment.pk}"
-                    )
                 choices = (eligible(model, child, rows, parents, self.instance)
                            if all(p is not None and p != "" for p in parents) else rows.none())
                 # When reopening a record, retain an older selection within the user's scope.
