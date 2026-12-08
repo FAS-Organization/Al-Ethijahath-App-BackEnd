@@ -414,6 +414,22 @@ class PortalTests(APITestCase):
         self.assertEqual(page.context["cl"].result_count, 0)
         self.assertNotContains(page, "Your staff account needs an employee profile")
 
+    def test_service_updates_use_separate_columns_and_keep_detailed_record_context(self):
+        machine, _ = self.machine_and_technician()
+        update = m.ServiceUpdate.objects.create(
+            job_equipment=machine, status=machine.status, message="Technician dispatched",
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        page = browser.get(reverse("admin:web_serviceupdate_changelist"))
+        self.assertContains(page, f'class="field-update"><a href="/admin/web/serviceupdate/{update.pk}/change/">#{update.pk}</a>')
+        for heading in ("Job equipment", "Status", "Company", "Job site", "Equipment", "Update time"):
+            self.assertContains(page, heading)
+        context = f"{self.co.name} · {self.site.name} · {self.e}"
+        self.assertNotContains(page, context)
+        detail = browser.get(reverse("admin:web_serviceupdate_change", args=[update.pk]))
+        self.assertContains(detail, context)
+
     def test_admin_job_and_inspection_context(self):
         from web.admin_labels import ADMIN_LABELS, staff_label
 

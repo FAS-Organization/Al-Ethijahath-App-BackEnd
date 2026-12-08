@@ -17,6 +17,7 @@ from .appointment_schedule import (
     record_schedule_change,
 )
 from .inspection_state import FINALIZED_INTERNAL, inspection_status_label, is_finalized_internal
+from .admin_columns import LIST_COLUMNS
 from .admin_labels import ADMIN_LABELS, staff_label
 from .related_choices import DEPENDENCIES, dependent_form
 
@@ -193,6 +194,11 @@ class ScopedAdmin(admin.ModelAdmin):
 
     def get_list_display(self, request):
         columns = super().get_list_display(request)
+        if self.model in LIST_COLUMNS:
+            return (
+                *LIST_COLUMNS[self.model],
+                *(field for field in columns if field not in ("__str__", "record_label", "id")),
+            )
         if self.model in ADMIN_LABELS:
             return tuple(
                 "record_label" if column in ("__str__", "id") else column
