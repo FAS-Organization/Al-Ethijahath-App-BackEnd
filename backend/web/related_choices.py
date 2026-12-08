@@ -16,7 +16,10 @@ DEPENDENCIES = {
     m.JobEquipment: {"equipment": ("job",), "amc_coverage": ("equipment",)},
     m.InspectionReport: {"assignment": ("job_equipment", "technician")},
     m.JobCompletionCard: {"assignment": ("job_equipment", "technician")},
-    m.ServiceAppointment: {"assignment": ("job_equipment", "technician", "purpose")},
+    m.ServiceAppointment: {
+        "assignment": ("job_equipment", "purpose"),
+        "technician": ("assignment",),
+    },
     m.Quotation: {"region": ("job_equipment",), "currency": ("job_equipment",)},
     m.CompletionWorkItem: {"finding": ("card",)},
     m.ServiceAttachment: {
@@ -65,11 +68,13 @@ def eligible(model, child, rows, parents, instance):
         return rows.filter(equipment=first)
     if model in (m.InspectionReport, m.JobCompletionCard):
         purpose = "inspection" if model is m.InspectionReport else "repair"
-        return rows.filter(job_equipment=first, technician=parents[1], purpose=purpose)
+        rows = rows.filter(job_equipment=first, purpose=purpose)
+        if len(parents) == 2:
+            rows = rows.filter(technician=parents[1])
+        return rows
     if child == "assignment":
-        _, technician, purpose = parents
-        return rows.filter(job_equipment=first, technician=technician,
-                           purpose="inspection" if purpose == "inspection" else "repair")
+        purpose = "inspection" if parents[1] == "inspection" else "repair"
+        return rows.filter(job_equipment=first, purpose=purpose)
     if child == "finding":
         return rows.filter(report_id=first.inspection_report_id)
     if child == "job_equipment":
@@ -98,6 +103,10 @@ def eligible(model, child, rows, parents, instance):
 
 def dependent_form(base, model, request):
     rules = DEPENDENCIES[model]
+    if model in (m.InspectionReport, m.JobCompletionCard) and (
+        request.user.is_superuser or not request.user.groups.filter(name="Technician").exists()
+    ):
+        rules = {"assignment": ("job_equipment",), "technician": ("assignment",)}
 
     class RelatedForm(base):
         class Media:
@@ -132,6 +141,13 @@ def dependent_form(base, model, request):
                         except (ValueError, TypeError, OverflowError):
                             value = None
                     parents.append(value)
+                if child == "technician":
+                    assignment = parents[0]
+                    if assignment is not None:
+                        field.queryset = field.queryset.filter(pk=assignment.technician_id)
+                        widget.attrs["data-select-sole"] = "yes"
+                    continue
+
                 if model in (m.Invoice, m.Quotation) and child == "currency":
                     source = parents[0]
                     currency = None
@@ -155,6 +171,11 @@ def dependent_form(base, model, request):
                     continue
 
                 rows = field.queryset
+                if child == "assignment" and "technician" in rules:
+                    rows = rows.select_related("job_equipment", "technician__user")
+                    field.label_from_instance = lambda assignment: (
+                        f"{assignment} · {assignment.get_status_display()} · #{assignment.pk}"
+                    )
                 choices = (eligible(model, child, rows, parents, self.instance)
                            if all(p is not None and p != "" for p in parents) else rows.none())
                 # When reopening a record, retain an older selection within the user's scope.
@@ -169,5 +190,14 @@ def dependent_form(base, model, request):
                 if saved and same_parents:
                     choices = rows.filter(Q(pk__in=choices.values("pk")) | Q(pk=saved))
                 field.queryset = choices
+
+    if "technician" in rules and {"assignment", "technician"} <= RelatedForm.base_fields.keys():
+        fields = {}
+        for name, field in RelatedForm.base_fields.items():
+            if name == "technician":
+                fields["assignment"] = RelatedForm.base_fields["assignment"]
+            if name != "assignment":
+                fields[name] = field
+        RelatedForm.base_fields = fields
 
     return RelatedForm

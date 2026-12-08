@@ -28,7 +28,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 const previous = child.value;
                 child.replaceChildren(...fresh.options);
                 child.value = previous;
-                if (!child.value && child.dataset.selectSole && [...child.options].filter(o => o.value).length === 1) {
+                if (!child.value && fresh.dataset.selectSole && [...child.options].filter(o => o.value).length === 1) {
                     child.value = [...child.options].find(o => o.value).value;
                 }
                 if (child.selectedIndex < 0) child.value = "";
