@@ -114,6 +114,144 @@ class PortalTests(APITestCase):
         page = browser.get(reverse("admin:web_inspectionreport_change", args=[second.pk]))
         self.assertEqual(list(page.context["adminform"].form.fields["previous_version"].queryset), [first])
 
+    def test_admin_display_order_suggestions_and_manual_override(self):
+        report = self.report()
+        report.status = "draft"
+        report.save(update_fields=["status"])
+        other_report = m.InspectionReport.objects.create(
+            job_equipment=report.job_equipment, technician=report.technician,
+            inspected_at=timezone.now(), version=2,
+        )
+        quote = m.Quotation.objects.create(
+            job_equipment=report.job_equipment, inspection_report=report,
+            region=self.r, currency="SAR",
+        )
+        other_quote = m.Quotation.objects.create(
+            job_equipment=report.job_equipment, inspection_report=report,
+            region=self.r, currency="SAR", version=2,
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        cases = (
+            (m.InspectionFinding, "report", report, other_report,
+             {"component": "Seal", "condition": "damaged", "proposed_action": "repair", "quantity": "1"}),
+            (m.QuotationLine, "quotation", quote, other_quote,
+             {"category": "part", "description": "Seal", "quantity": "1",
+              "unit_price": "25", "internal_unit_cost": "10"}),
+        )
+        for model, parent_field, parent, other, values in cases:
+            with self.subTest(model=model.__name__):
+                add = reverse(f"admin:web_{model._meta.model_name}_add")
+                page = browser.get(add)
+                self.assertContains(page, 'data-next-display-order="1"')
+                self.assertContains(page, f'data-order-parent="{parent_field}"')
+                data = {**values, parent_field: parent.pk}
+                rows = model.objects.filter(**{parent_field: parent})
+                self.assertEqual(browser.post(add, {**data, "display_order": ""}).status_code, 302)
+                self.assertEqual(rows.get().display_order, 1)
+                self.assertContains(browser.get(add), 'data-next-display-order="2"')
+                # Simulate a stale browser suggestion: the server allocates the current next number.
+                self.assertEqual(browser.post(add, {**data, "display_order": "1",
+                                                    "auto_display_order": "1"}).status_code, 302)
+                self.assertEqual(list(rows.values_list("display_order", flat=True)), [1, 2])
+                self.assertEqual(browser.post(add, {**data, "display_order": "9"}).status_code, 302)
+                self.assertEqual(browser.post(add, {**data, "display_order": "0"}).status_code, 302)
+                self.assertEqual(list(rows.values_list("display_order", flat=True)), [0, 1, 2, 9])
+                self.assertEqual(browser.post(add, {**data, "display_order": "",
+                                                   parent_field: other.pk}).status_code, 302)
+                self.assertEqual(model.objects.get(**{parent_field: other}).display_order, 1)
+                row = rows.get(display_order=9)
+                edit = reverse(f"admin:web_{model._meta.model_name}_change", args=[row.pk])
+                self.assertNotContains(browser.get(edit), 'data-order-parent=')
+                self.assertEqual(browser.post(edit, {**data, "display_order": "5"}).status_code, 302)
+                row.refresh_from_db()
+                self.assertEqual(row.display_order, 5)
+
+    def test_admin_history_empty_wording_is_shared(self):
+        machine, _ = self.machine_and_technician()
+        browser = Client()
+        browser.force_login(self.staff)
+        for obj in (machine, machine.job, self.e):
+            with self.subTest(model=obj._meta.model_name):
+                url = reverse(f"admin:web_{obj._meta.model_name}_history", args=[obj.pk])
+                self.assertContains(browser.get(url), "No change history is available for this record.")
+
+    def test_admin_quotation_eligible_machines_and_previous_versions(self):
+        report = self.report()
+        report.status = "approved"
+        report.save(update_fields=["status"])
+        machine = report.job_equipment
+        other = m.JobEquipment.objects.create(job=self.job(), equipment=self.e, suffix="B")
+        no_report = m.JobEquipment.objects.create(job=self.job(), equipment=self.e, suffix="C")
+        other_report = m.InspectionReport.objects.create(
+            job_equipment=other, technician=report.technician, inspected_at=timezone.now(),
+        )
+        quote = m.Quotation.objects.create(job_equipment=machine, inspection_report=report,
+                                            region=self.r, currency="SAR")
+        unrelated = m.Quotation.objects.create(job_equipment=other, inspection_report=other_report,
+                                                region=self.r, currency="SAR")
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("admin:web_quotation_add")
+        def fields(version, machine_id=machine.pk):
+            return browser.get(url, {"choice_job_equipment": machine_id,
+                                     "choice_version": version}).context["adminform"].form.fields
+        self.assertEqual(list(fields(2)["job_equipment"].queryset), [machine])
+        self.assertNotIn(no_report, fields(2)["job_equipment"].queryset)
+        self.assertFalse(fields(1)["previous_version"].queryset.exists())
+        self.assertEqual(list(fields(2)["previous_version"].queryset), [quote])
+        with self.assertRaises(ValidationError):
+            fields(2)["previous_version"].clean(unrelated.pk)
+        second = m.Quotation.objects.create(
+            job_equipment=machine, inspection_report=report, region=self.r,
+            currency="SAR", version=2, previous_version=quote,
+        )
+        self.assertEqual(list(fields(3)["previous_version"].queryset), [second])
+        edit = reverse("admin:web_quotation_change", args=[second.pk])
+        self.assertEqual(list(browser.get(edit).context["adminform"].form.fields["previous_version"].queryset),
+                         [quote])
+        second.status = "approved"
+        second.number = "QUOTE-APPROVED"
+        second.sent_at = timezone.now()
+        second.expires_at = second.sent_at + timedelta(days=7)
+        second.decided_at = timezone.now()
+        second.save()
+        self.assertFalse(fields(3)["previous_version"].queryset.exists())
+        other_report.status = "superseded"
+        other_report.save(update_fields=["status"])
+        self.assertEqual(set(fields(3)["job_equipment"].queryset), {machine, other})
+
+    def test_admin_commercial_line_filters_and_order(self):
+        report = self.report()
+        quote = m.Quotation.objects.create(
+            job_equipment=report.job_equipment, inspection_report=report,
+            region=self.r, currency="SAR",
+        )
+        other_quote = m.Quotation.objects.create(
+            job_equipment=report.job_equipment, inspection_report=report,
+            region=self.r, currency="SAR", version=2,
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        for model, parent_field, parent, other in (
+            (m.QuotationLine, "quotation", quote, other_quote),
+            (m.InvoiceLine, "invoice", self.invoice(), self.invoice("INV-2")),
+        ):
+            with self.subTest(model=model.__name__):
+                values = {"category": "part", "description": "Seal", "quantity": 1,
+                          "unit_price": 10, "line_total": 10}
+                rows = [model.objects.create(**{parent_field: p}, display_order=n, **values)
+                        for p, n in ((parent, 3), (other, 1), (parent, 1))]
+                url = reverse(f"admin:web_{model._meta.model_name}_changelist")
+                page = browser.get(url)
+                self.assertContains(page, "column-display_order")
+                from web.admin_labels import staff_label
+                self.assertEqual(dict(page.context["cl"].filter_specs[0].lookup_choices),
+                                 {parent.pk: staff_label(parent), other.pk: staff_label(other)})
+                self.assertEqual(list(page.context["cl"].result_list), [rows[2], rows[0], rows[1]])
+                filtered = browser.get(url, {f"{parent_field}__id__exact": parent.pk})
+                self.assertEqual(list(filtered.context["cl"].result_list), [rows[2], rows[0]])
+
     def test_admin_notification_and_document_filters(self):
         browser = Client()
         browser.force_login(self.staff)

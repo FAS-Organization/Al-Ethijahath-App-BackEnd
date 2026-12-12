@@ -4,7 +4,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import CharField, Exists, F, OuterRef, Prefetch, Q
+from django.db.models import CharField, Exists, F, Max, OuterRef, Prefetch, Q
 from django.db.models.functions import Cast, Concat
 from django.urls import reverse
 from django.utils import timezone
@@ -639,7 +639,57 @@ class CommercialLineForm(forms.ModelForm):
         return cleaned
 
 
+class DisplayOrderParentSelect(forms.Select):
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(
+            name, value, label, selected, index, subindex=subindex, attrs=attrs,
+        )
+        if value:
+            latest = value.instance.latest_display_order
+            option["attrs"]["data-next-display-order"] = (latest or 0) + 1
+        return option
+
+
 class ChildOfDraftAdmin(ScopedAdmin):
+    auto_order_relations = {
+        m.InspectionFinding: "findings",
+        m.QuotationLine: "lines",
+    }
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        base = super().get_form(request, obj, change=change, **kwargs)
+        if obj is not None or self.model not in self.auto_order_relations:
+            return base
+        parent_name = self.parents[self.model]
+
+        class AutoOrderForm(base):
+            class Media:
+                js = ("web/display-order.js",)
+
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                if "display_order" in self.fields:
+                    field = self.fields["display_order"]
+                    field.required = False
+                    if not self.is_bound:
+                        self.initial["display_order"] = None
+                    field.widget.attrs.update({
+                        "data-order-parent": parent_name,
+                        "data-order-automatic": (
+                            "yes" if not self.is_bound or self.data.get("auto_display_order") == "1"
+                            or not self.data.get("display_order") else "no"
+                        ),
+                        "placeholder": "Automatic",
+                    })
+                    field.help_text = "Uses the next available order unless you enter a number."
+
+            def clean_display_order(self):
+                value = self.cleaned_data["display_order"]
+                self.auto_display_order = value is None or self.data.get("auto_display_order") == "1"
+                return 0 if value is None else value
+
+        return AutoOrderForm
+
     parents = {
         m.CompletionWorkItem: "card",
         m.InspectionFinding: "report",
@@ -650,6 +700,12 @@ class ChildOfDraftAdmin(ScopedAdmin):
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
         if db_field.name == self.parents[self.model]:
             kwargs["queryset"] = self.draft_parents(db_field.remote_field.model)
+            relation = self.auto_order_relations.get(self.model)
+            if relation:
+                kwargs["queryset"] = kwargs["queryset"].annotate(
+                    latest_display_order=Max(f"{relation}__display_order"),
+                )
+                kwargs["widget"] = DisplayOrderParentSelect
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
     def draft_parents(self, model):
@@ -674,6 +730,11 @@ class ChildOfDraftAdmin(ScopedAdmin):
         field = self.parents[self.model]
         parent = getattr(obj, field)
         self.lock_draft_parents(type(parent), self.parent_ids(obj, parent.pk, change))
+        if not change and self.model in self.auto_order_relations and getattr(form, "auto_display_order", False):
+            latest = self.model.objects.filter(**{field: parent}).aggregate(
+                latest=Max("display_order"),
+            )["latest"]
+            obj.display_order = (latest or 0) + 1
         super().save_model(request, obj, form, change)
 
     def parent_ids(self, obj, parent_id, change):
@@ -712,7 +773,27 @@ class CommercialLineAdmin(ChildOfDraftAdmin):
     form = CommercialLineForm
 
 
+class CommercialDocumentFilter(admin.RelatedOnlyFieldListFilter):
+    def field_choices(self, field, request, model_admin):
+        # Only include documents represented in the user's scoped line queryset.
+        ids = model_admin.get_queryset(request).order_by().values_list(
+            f"{self.field_path}__pk", flat=True,
+        ).distinct()
+        model = field.remote_field.model
+        rows = model._default_manager.filter(pk__in=ids)
+        joins, _ = ADMIN_LABELS[model]
+        return [(row.pk, staff_label(row)) for row in rows.select_related(*joins).order_by("pk")]
+
+
+class QuotationLineAdmin(CommercialLineAdmin):
+    list_filter = (("quotation", CommercialDocumentFilter),)
+    ordering = ("quotation_id", "display_order", "pk")
+
+
 class InvoiceLineAdmin(CommercialLineAdmin):
+    list_filter = (("invoice", CommercialDocumentFilter),)
+    ordering = ("invoice_id", "display_order", "pk")
+
     def get_readonly_fields(self, request, obj=None):
         fields = super().get_readonly_fields(request, obj)
         if obj and hasattr(obj, "pendingservicecharge"):
@@ -1137,5 +1218,5 @@ ADMIN_CLASSES = {
     **{model: ChildOfDraftAdmin for model in ChildOfDraftAdmin.parents},
     m.InspectionFinding: InspectionFindingAdmin,
     m.InvoiceLine: InvoiceLineAdmin,
-    m.QuotationLine: CommercialLineAdmin,
+    m.QuotationLine: QuotationLineAdmin,
 }

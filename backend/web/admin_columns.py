@@ -132,7 +132,7 @@ LIST_COLUMNS = {
     ),
     m.QuotationLine: (
         identifier("Line"), column("Quotation", "quotation", ordering="quotation__number"),
-        "description", "quantity", "line_total", *machine_context("quotation__job_equipment")[:2],
+        "description", "quantity", "line_total", "display_order", *machine_context("quotation__job_equipment")[:2],
     ),
     m.Invoice: (
         invoice_number,
@@ -141,7 +141,7 @@ LIST_COLUMNS = {
     ),
     m.InvoiceLine: (
         identifier("Line"), invoice_reference("invoice"), invoice_company,
-        "description", "quantity", "line_total",
+        "description", "quantity", "line_total", "display_order",
     ),
     m.Payment: (
         identifier("Payment"), invoice_reference("invoice"), invoice_company,

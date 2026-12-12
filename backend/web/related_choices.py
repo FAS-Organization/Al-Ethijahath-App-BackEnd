@@ -20,7 +20,10 @@ DEPENDENCIES = {
         "assignment": ("job_equipment", "purpose"),
         "technician": ("assignment", "job_equipment", "purpose"),
     },
-    m.Quotation: {"region": ("job_equipment",), "currency": ("job_equipment",)},
+    m.Quotation: {
+        "region": ("job_equipment",), "currency": ("job_equipment",),
+        "previous_version": ("job_equipment", "version"),
+    },
     m.CompletionWorkItem: {"finding": ("card",)},
     m.ServiceAttachment: {
         "update": ("job_equipment",),
@@ -88,16 +91,19 @@ def eligible(model, child, rows, parents, instance):
         if model in (m.ServiceJob, m.Equipment):
             return rows.filter(is_active=True)
         return rows
-    if model is m.InspectionReport and child == "previous_version":
+    if model in (m.InspectionReport, m.Quotation) and child == "previous_version":
         try:
             version = int(parents[1])
         except (TypeError, ValueError, OverflowError):
             return rows.none()
         if not 1 < version <= 2147483647:
             return rows.none()
-        return rows.filter(
+        rows = rows.filter(
             job_equipment=first, version__lt=version, next_version__isnull=True,
         ).exclude(pk=instance.pk)
+        if model is m.Quotation:
+            rows = rows.exclude(status=m.Quotation.Status.APPROVED)
+        return rows
     if child == "amc_coverage":
         return rows.filter(equipment=first, is_active=True)
     if model in (m.InspectionReport, m.JobCompletionCard):
@@ -170,6 +176,14 @@ def dependent_form(base, model, request):
                     Q(inspection_report__purpose="customer") | Q(completion_card__isnull=False)
                 )
                 field.queryset = field.queryset.filter(allowed | Q(pk=self.instance.source_document_id))
+
+            if model is m.Quotation and {"job_equipment", "inspection_report"} <= self.fields.keys():
+                machines = self.fields["job_equipment"]
+                eligible_reports = self.fields["inspection_report"].queryset
+                machines.queryset = machines.queryset.filter(
+                    Q(pk__in=eligible_reports.values("job_equipment_id"))
+                    | Q(pk=self.instance.job_equipment_id)
+                )
 
             for child, names in rules.items():
                 if child not in self.fields or any(name not in self.fields for name in names):
