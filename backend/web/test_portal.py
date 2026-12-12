@@ -229,11 +229,10 @@ class PortalTests(APITestCase):
         now = timezone.now()
         for kind, model, purpose, form_fields in (
             ("inspection", m.InspectionReport, "inspection", {
-                "purpose": "customer", "inspected_at_0": now.date().isoformat(),
-                "inspected_at_1": "10:00:00",
+                "purpose": "customer", "inspected_at": f"{now.date()}T10:00:00",
             }),
             ("completion", m.JobCompletionCard, "repair", {
-                "completed_at_0": now.date().isoformat(), "completed_at_1": "10:00:00",
+                "completed_at": f"{now.date()}T10:00:00",
                 "work_summary": "Test repair", "final_condition": "Operational",
             }),
         ):
@@ -1356,6 +1355,46 @@ class PortalTests(APITestCase):
         self.assertEqual(result["sha256"], doc["sha256"])
         self.assertEqual(report.approvals.filter(email_submission=row).count(), 1)
 
+    def test_admin_model_datetime_fields_use_native_utc_controls(self):
+        from django.contrib import admin
+        from django.test import RequestFactory
+        from zoneinfo import ZoneInfo
+
+        from web.admin_fields import UTCDateTimeField
+
+        request = RequestFactory().get("/admin/")
+        request.user = self.staff
+        expected = {
+            m.ServiceAppointment: ("scheduled_start", "scheduled_end", "actual_arrival", "actual_end"),
+            m.ServiceUpdate: ("estimated_completion", "event_at"),
+            m.PendingServiceCharge: ("published_at", "settled_offline_at"),
+            m.InternalPurchaseReport: ("submitted_at",),
+            m.JobEquipment: ("estimated_completion", "started_at", "completed_at"),
+            m.InspectionReport: ("inspected_at",),
+            m.JobCompletionCard: ("completed_at",),
+            m.Quotation: ("sent_at", "expires_at", "decided_at"),
+            m.Invoice: ("issued_at",),
+            m.EmailApprovalSubmission: ("received_at", "signed_at"),
+            m.CustomerApprover: ("deactivated_at",),
+            m.User: ("last_login", "date_joined"),
+        }
+        with timezone.override(ZoneInfo("Asia/Kolkata")):
+            for model, names in expected.items():
+                model_admin = admin.site.get_model_admin(model)
+                obj = self.staff if model is m.User else None
+                fields = model_admin.get_form(request, obj, change=obj is not None).base_fields
+                for name in names:
+                    with self.subTest(model=model.__name__, field=name):
+                        field = fields[name]
+                        self.assertIsInstance(field, UTCDateTimeField)
+                        self.assertEqual(field.widget.input_type, "datetime-local")
+                        self.assertTrue(field.label.endswith("(UTC)"))
+                        value = field.clean("2026-12-12T10:17:00")
+                        self.assertEqual(value.isoformat(), "2026-12-12T10:17:00+00:00")
+                        self.assertIn("2026-12-12T10:17:00", field.widget.render(name, field.prepare_value(value)))
+                        if not field.required:
+                            self.assertIsNone(field.clean(""))
+
     def test_admin_appointment_time_edits_are_audited_and_blocked_by_open_requests(self):
         call_command("configure_portal_roles", stdout=StringIO())
         manager = m.User.objects.create_user(
@@ -1381,13 +1420,13 @@ class PortalTests(APITestCase):
         data = {
             "job_equipment": machine.pk, "technician": tech.pk,
             "purpose": visit.purpose, "status": "confirmed", "schedule_version": 1,
-            "scheduled_start_0": start.date().isoformat(), "scheduled_start_1": "10:00:00",
-            "scheduled_end_0": end.date().isoformat(), "scheduled_end_1": "11:00:00",
+            "scheduled_start": f"{start.date()}T10:00:00",
+            "scheduled_end": f"{end.date()}T11:00:00",
         }
         changed = {
             **data,
-            "scheduled_start_0": new_start.date().isoformat(),
-            "scheduled_end_0": new_start.date().isoformat(),
+            "scheduled_start": f"{new_start.date()}T10:00:00",
+            "scheduled_end": f"{new_start.date()}T11:00:00",
         }
         request = self.post(
             C + f"appointments/{visit.pk}/reschedule/",
@@ -1477,8 +1516,8 @@ class PortalTests(APITestCase):
         self.assertContains(browser.get(add), "data-appointment-overlap-url")
         params = {
             "technician": tech.pk, "status": "confirmed",
-            "scheduled_start_0": start.date().isoformat(), "scheduled_start_1": "10:30:00",
-            "scheduled_end_0": end.date().isoformat(), "scheduled_end_1": "11:30:00",
+            "scheduled_start": f"{start.date()}T10:30:00",
+            "scheduled_end": f"{end.date()}T11:30:00",
         }
         conflicts = browser.get(check, params).json()["conflicts"]
         self.assertEqual(len(conflicts), 1)
@@ -1487,7 +1526,7 @@ class PortalTests(APITestCase):
         self.assertEqual(browser.get(check, {**params, "appointment_id": visit.pk}).json(), {
             "conflicts": [],
         })
-        self.assertEqual(browser.get(check, {**params, "scheduled_start_1": "11:00:00"}).json(), {
+        self.assertEqual(browser.get(check, {**params, "scheduled_start": f"{start.date()}T11:00:00"}).json(), {
             "conflicts": [],
         })
         self.assertEqual(m.ServiceAppointment.objects.count(), 2)

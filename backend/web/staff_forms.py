@@ -18,6 +18,7 @@ from django.views.decorators.http import require_GET
 from customer import decisions, ledger, rentals, schedule
 from . import models as m
 from . import dispatch, operations, publication, revisions
+from .admin_fields import UTCDateTimeField
 from .admin_labels import ADMIN_LABELS, staff_label
 from .appointment_schedule import ACTIVE_APPOINTMENT_STATUSES
 from .portal_admin import (
@@ -32,28 +33,6 @@ class Credit(forms.Form):
     number = forms.CharField(max_length=80, label="Credit note number")
     amount = forms.DecimalField(min_value=Decimal("0.01"), decimal_places=2)
     reason = forms.CharField(widget=forms.Textarea)
-
-
-class UTCDateTimeField(forms.DateTimeField):
-    """Use native date/time controls while preserving the admin's UTC convention."""
-
-    def __init__(self, *, label, **kwargs):
-        super().__init__(
-            label=f"{label} (UTC)",
-            widget=forms.DateTimeInput(
-                format="%Y-%m-%dT%H:%M:%S",
-                attrs={"type": "datetime-local", "step": "1"},
-            ),
-            **kwargs,
-        )
-
-    def prepare_value(self, value):
-        with timezone.override(datetime_timezone.utc):
-            return super().prepare_value(value)
-
-    def to_python(self, value):
-        with timezone.override(datetime_timezone.utc):
-            return super().to_python(value)
 
 
 class Pay(forms.Form):
@@ -581,9 +560,9 @@ def appointment_overlap(request):
             technician_id = pk_field.clean(params.get("technician"))
             if params.get("status") not in ACTIVE_APPOINTMENT_STATUSES:
                 return JsonResponse({"conflicts": []})
-            field = forms.SplitDateTimeField(required=False)
-            start = field.clean([params.get("scheduled_start_0"), params.get("scheduled_start_1")])
-            end = field.clean([params.get("scheduled_end_0"), params.get("scheduled_end_1")])
+            field = UTCDateTimeField(label="Visit time", required=False)
+            start = field.clean(params.get("scheduled_start"))
+            end = field.clean(params.get("scheduled_end"))
     except ValidationError:
         return JsonResponse({"conflicts": []})
 

@@ -18,6 +18,7 @@ from .appointment_schedule import (
 )
 from .inspection_state import FINALIZED_INTERNAL, inspection_status_label, is_finalized_internal
 from .admin_columns import LIST_COLUMNS
+from .admin_fields import UTCDateTimeAdminMixin
 from .admin_labels import ADMIN_LABELS, staff_label
 from .related_choices import DEPENDENCIES, dependent_form
 
@@ -146,7 +147,7 @@ class SuperuserManagement:
         return request.user.is_superuser
 
 
-class ScopedAdmin(admin.ModelAdmin):
+class ScopedAdmin(UTCDateTimeAdminMixin, admin.ModelAdmin):
     job_reference_fields = ()
 
     def get_search_fields(self, request):
@@ -983,7 +984,7 @@ class AppointmentForm(forms.ModelForm):
         scheduled_start = self.fields.get("scheduled_start")
         if scheduled_start is None:
             return
-        scheduled_start.widget.widgets[0].attrs.update({
+        scheduled_start.widget.attrs.update({
             "data-appointment-overlap-url": reverse("portal-appointment-overlap"),
             "data-appointment-id": self.instance.pk or "",
         })

@@ -18,8 +18,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (!fields.get("technician")) return null;
             url.searchParams.set("appointment_id", anchor.dataset.appointmentId);
             names = [
-                "technician", "status", "scheduled_start_0", "scheduled_start_1",
-                "scheduled_end_0", "scheduled_end_1",
+                "technician", "status", "scheduled_start", "scheduled_end",
             ];
         }
         for (const name of names) {

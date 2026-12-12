@@ -10,6 +10,7 @@ from django.db import transaction
 from .models import CustomerCompany, User
 
 from . import models
+from .admin_fields import UTCDateTimeAdminMixin
 from .portal_admin import ADMIN_CLASSES, ScopedAdmin, SuperuserManagement, Group, GroupAdmin
 
 # Custom user forms: our User uses email instead of username.
@@ -26,7 +27,7 @@ class CustomUserChangeForm(UserChangeForm):
 
 
 @admin.register(models.User)
-class CustomUserAdmin(SuperuserManagement, UserAdmin):
+class CustomUserAdmin(SuperuserManagement, UTCDateTimeAdminMixin, UserAdmin):
     add_form = CustomUserCreationForm
     form = CustomUserChangeForm
     model = models.User
