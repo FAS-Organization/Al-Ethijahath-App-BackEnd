@@ -245,6 +245,7 @@ class PortalTests(APITestCase):
         report = self.report()
         machine = report.job_equipment
         tech = report.technician
+        tech.user.groups.add(Group.objects.get_or_create(name="Technician")[0])
         self.assertEqual(choices("customersite", "region", company=self.co.pk), {self.r})
         self.assertEqual(choices("jobequipment", "equipment", job=machine.job_id), {self.e})
         self.client.force_authenticate(self.staff)
@@ -1638,8 +1639,91 @@ class PortalTests(APITestCase):
         self.assertContains(response, "View service appointment")
         self.assertNotContains(response, "data-appointment-overlap-url")
 
+    def test_admin_appointment_assignment_and_technician_choices(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        machine, _ = self.machine_and_technician()
+
+        def employee(name, role="Technician", region=None, active=True, staff=True):
+            user = m.User.objects.create_user(
+                name + "@example.com", "Test-462!word", is_active=active,
+                is_staff=staff, account_status="active",
+            )
+            user.groups.add(Group.objects.get_or_create(name=role)[0])
+            return m.EmployeeProfile.objects.create(user=user, region=region or self.r, employee_id=name)
+
+        tech = employee("eligible")
+        other = employee("other-tech")
+        excluded = [employee(role, role=role) for role in ("Manager", "Admin", "Sales")]
+        excluded += [employee("wrong-region", region=self.j),
+                     employee("inactive", active=False), employee("non-staff", staff=False)]
+        now = timezone.now()
+        assignment = m.JobAssignment.objects.create(
+            job_equipment=machine, purpose="inspection", technician=tech, assigned_by=self.staff,
+        )
+        for status in ("declined", "reassigned", "cancelled", "completed"):
+            m.JobAssignment.objects.create(
+                job_equipment=machine, purpose="inspection", technician=other,
+                assigned_by=self.staff, status=status, responded_at=now, decline_reason="Test",
+            )
+        repair = m.JobAssignment.objects.create(
+            job_equipment=machine, purpose="repair", technician=other, assigned_by=self.staff,
+            status="accepted", responded_at=now,
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        add = reverse("admin:web_serviceappointment_add")
+        params = {"choice_job_equipment": machine.pk, "choice_purpose": "inspection"}
+
+        def fields(url=add, **choices):
+            return browser.get(url, choices or params).context["adminform"].form.fields
+
+        form_fields = fields()
+        self.assertEqual(set(form_fields["assignment"].queryset), {assignment})
+        self.assertIn(assignment.get_status_display(), form_fields["assignment"].label_from_instance(assignment))
+        self.assertEqual(set(form_fields["technician"].queryset), {tech, other})
+        for employee_profile in excluded:
+            with self.assertRaises(ValidationError):
+                form_fields["technician"].clean(employee_profile.pk)
+        self.assertEqual(set(fields(**{**params, "choice_purpose": "repair"})["assignment"].queryset), {repair})
+        for status in ("pending", "accepted"):
+            assignment.status = status
+            assignment.responded_at = now if status == "accepted" else None
+            assignment.save(update_fields=["status", "responded_at"])
+            selected = fields(**params, choice_assignment=assignment.pk)
+            self.assertEqual(list(selected["technician"].queryset), [tech])
+            self.assertEqual(selected["technician"].widget.widget.attrs["data-select-sole"], "yes")
+            self.assertIn(assignment.get_status_display(), selected["assignment"].label_from_instance(assignment))
+
+        start = (now + timedelta(days=2)).replace(microsecond=0)
+        data = {"job_equipment": machine.pk, "purpose": "inspection", "status": "planned",
+                "scheduled_start": start.strftime("%Y-%m-%dT%H:%M:%S"),
+                "scheduled_end": (start + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"),
+                "schedule_version": 1}
+        # Optional manual selection and completely unassigned scheduling remain valid.
+        for extra in ({}, {"technician": other.pk},
+                      {"assignment": assignment.pk, "technician": tech.pk}):
+            response = browser.post(add, {**data, **extra})
+            self.assertEqual(response.status_code, 302)
+        response = browser.post(add, {**data, "technician": excluded[0].pk})
+        self.assertIn("technician", response.context["adminform"].form.errors)
+        historical = m.ServiceAppointment.objects.get(assignment=assignment)
+        assignment.status = "reassigned"
+        assignment.save(update_fields=["status"])
+        tech.user.is_active = False
+        tech.user.save(update_fields=["is_active"])
+        self.assertFalse(fields()["assignment"].queryset.exists())
+        response = browser.post(add, {**data, "assignment": assignment.pk, "technician": tech.pk})
+        self.assertIn("assignment", response.context["adminform"].form.errors)
+        edit = reverse("admin:web_serviceappointment_change", args=[historical.pk])
+        saved = browser.get(edit).context["adminform"].form.fields
+        self.assertEqual(list(saved["assignment"].queryset), [assignment])
+        self.assertEqual(list(saved["technician"].queryset), [tech])
+        self.assertEqual(browser.post(edit, {**data, "assignment": assignment.pk,
+                                            "technician": tech.pk}).status_code, 302)
+
     def test_admin_appointment_overlap_warning_is_advisory(self):
         machine, tech = self.machine_and_technician()
+        tech.user.groups.add(Group.objects.get_or_create(name="Technician")[0])
         start = (timezone.now() + timedelta(days=4)).replace(
             hour=10, minute=0, second=0, microsecond=0,
         )

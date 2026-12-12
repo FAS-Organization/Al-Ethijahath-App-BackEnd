@@ -18,7 +18,7 @@ DEPENDENCIES = {
     m.JobCompletionCard: {"assignment": ("job_equipment", "technician")},
     m.ServiceAppointment: {
         "assignment": ("job_equipment", "purpose"),
-        "technician": ("assignment",),
+        "technician": ("assignment", "job_equipment", "purpose"),
     },
     m.Quotation: {"region": ("job_equipment",), "currency": ("job_equipment",)},
     m.CompletionWorkItem: {"finding": ("card",)},
@@ -55,6 +55,15 @@ def source_region_id(source):
     if isinstance(source, m.JobEquipment):
         return source.job.region_id
     return source.region_id
+
+
+def appointment_technicians(rows, machine):
+    rows = rows.filter(
+        user__is_staff=True, user__is_active=True, user__groups__name="Technician",
+    )
+    if machine is not None:
+        rows = rows.filter(region_id=machine.job.region_id)
+    return rows.distinct()
 
 
 def eligible(model, child, rows, parents, instance):
@@ -108,7 +117,11 @@ def eligible(model, child, rows, parents, instance):
         return rows.filter(report_id=first.previous_version_id)
     if child == "assignment":
         purpose = "inspection" if parents[1] == "inspection" else "repair"
-        return rows.filter(job_equipment=first, purpose=purpose)
+        return rows.filter(
+            job_equipment=first, purpose=purpose,
+            status__in=(m.JobAssignment.Status.PENDING, m.JobAssignment.Status.ACCEPTED),
+            technician__in=appointment_technicians(m.EmployeeProfile.objects.all(), first),
+        )
     if child == "finding":
         return rows.filter(report_id=first.inspection_report_id)
     if child == "job_equipment":
@@ -180,7 +193,25 @@ def dependent_form(base, model, request):
                     parents.append(value)
                 if child == "technician":
                     assignment = parents[0]
-                    if assignment is not None:
+                    if model is m.ServiceAppointment:
+                        _, machine, purpose = parents
+                        rows = field.queryset
+                        choices = appointment_technicians(rows, machine)
+                        if assignment is not None:
+                            choices = choices.filter(pk=assignment.technician_id)
+                            widget.attrs["data-select-sole"] = "yes"
+                        # Retain a saved technician only for the same appointment context.
+                        if (
+                            self.instance.technician_id
+                            and self.instance.job_equipment_id == getattr(machine, "pk", None)
+                            and self.instance.assignment_id == getattr(assignment, "pk", None)
+                            and self.instance.purpose == purpose
+                        ):
+                            choices = rows.filter(
+                                Q(pk__in=choices.values("pk")) | Q(pk=self.instance.technician_id)
+                            )
+                        field.queryset = choices
+                    elif assignment is not None:
                         field.queryset = field.queryset.filter(pk=assignment.technician_id)
                         widget.attrs["data-select-sole"] = "yes"
                     elif model is m.InternalPurchaseReport:
