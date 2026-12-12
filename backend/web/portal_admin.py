@@ -1,11 +1,15 @@
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Case, CharField, Exists, F, Max, OuterRef, Prefetch, Q, Subquery, Value, When
-from django.db.models.functions import Cast, Concat
+from django.db.models import (
+    BooleanField, Case, CharField, DecimalField, Exists, F, Max, OuterRef, Prefetch,
+    Q, Subquery, Sum, Value, When,
+)
+from django.db.models.functions import Cast, Coalesce, Concat, Round
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
@@ -599,9 +603,43 @@ class QuoteAdmin(CommercialAdmin):
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
 
+PAYMENT_STATUS_LABELS = {
+    "unpaid": "Unpaid",
+    "partially_paid": "Partially paid",
+    "paid": "Paid",
+    "not_payable": "Not payable",
+}
+
+
+class InvoicePaymentStatusFilter(admin.SimpleListFilter):
+    title = "Payment status"
+    parameter_name = "payment_status"
+
+    def lookups(self, request, model_admin):
+        return tuple(PAYMENT_STATUS_LABELS.items())
+
+    def queryset(self, request, queryset):
+        if self.value() in PAYMENT_STATUS_LABELS:
+            return queryset.filter(_ledger_payment_status=self.value())
+        return queryset
+
+
+class InvoiceOverdueFilter(admin.SimpleListFilter):
+    title = "Overdue"
+    parameter_name = "overdue"
+
+    def lookups(self, request, model_admin):
+        return (("yes", "Overdue"), ("no", "Not overdue"))
+
+    def queryset(self, request, queryset):
+        if self.value() in ("yes", "no"):
+            return queryset.filter(_ledger_overdue=self.value() == "yes")
+        return queryset
+
+
 class InvoiceAdmin(CommercialAdmin):
     search_fields = ("number", "company__name", "job__id__exact")
-    list_filter = ("status",)
+    list_filter = ("status", InvoicePaymentStatusFilter, InvoiceOverdueFilter)
 
     tasks = (
         ("invoice-add-charges", "Add from pending charge"),
@@ -613,6 +651,70 @@ class InvoiceAdmin(CommercialAdmin):
         ("invoice-credit", "Issue credit note"),
         ("invoice-void", "Void invoice"),
     )
+
+    def get_queryset(self, request):
+        rows = super().get_queryset(request)
+        money = DecimalField(max_digits=16, decimal_places=2)
+        zero = Value(Decimal("0.00"), output_field=money)
+
+        def sum_for_invoice(model, **filters):
+            # Separate aggregates avoid multiplying the amounts when an invoice
+            # has both multiple payments and multiple credit notes.
+            totals = (model.objects.filter(invoice_id=OuterRef("pk"), **filters)
+                      .order_by().values("invoice_id").annotate(amount_sum=Sum("amount"))
+                      .values("amount_sum"))
+            return Coalesce(Subquery(totals, output_field=money), zero, output_field=money)
+
+        rows = rows.annotate(
+            _ledger_paid=sum_for_invoice(m.Payment, status=m.Payment.Status.POSTED),
+            _ledger_credited=sum_for_invoice(m.CreditNote),
+        ).annotate(
+            _ledger_balance=Case(
+                When(status=m.Invoice.Status.VOID, then=zero),
+                # Round to currency precision before comparison on SQLite as well as PostgreSQL.
+                default=Round(F("total") - F("_ledger_paid") - F("_ledger_credited"),
+                              precision=2, output_field=money),
+                output_field=money,
+            ),
+        ).annotate(
+            _ledger_payment_status=Case(
+                When(~Q(status=m.Invoice.Status.ISSUED), then=Value("not_payable")),
+                When(_ledger_balance__lte=Decimal("0.00"), then=Value("paid")),
+                When(_ledger_paid__gt=Decimal("0.00"), then=Value("partially_paid")),
+                default=Value("unpaid"), output_field=CharField(),
+            ),
+        )
+
+        # Match Invoice.is_overdue: due dates use each invoice region's local day.
+        now = timezone.now()
+        due = Q(pk__in=[])
+        for tz in m.Region.objects.order_by().values_list("timezone", flat=True).distinct():
+            due |= Q(region__timezone=tz, due_date__lt=timezone.localdate(now, timezone=ZoneInfo(tz)))
+        return rows.annotate(
+            _ledger_overdue=Case(
+                When(due & Q(status=m.Invoice.Status.ISSUED, _ledger_balance__gt=Decimal("0.00")),
+                     then=Value(True)),
+                default=Value(False), output_field=BooleanField(),
+            ),
+        )
+
+    @admin.display(description="Payment status", ordering="_ledger_payment_status")
+    def payment_status(self, obj):
+        return PAYMENT_STATUS_LABELS[obj._ledger_payment_status]
+
+    @admin.display(description="Paid amount", ordering="_ledger_paid")
+    def paid_amount(self, obj):
+        return f"{obj._ledger_paid:,.2f}"
+
+    @admin.display(description="Credited amount", ordering="_ledger_credited")
+    def credited_amount(self, obj):
+        return f"{obj._ledger_credited:,.2f}"
+
+    @admin.display(description="Pending amount", ordering="_ledger_balance")
+    def pending_amount(self, obj):
+        if obj.status == m.Invoice.Status.DRAFT:
+            return None
+        return f"{obj._ledger_balance:,.2f}"
 
 
 class CommercialLineForm(forms.ModelForm):

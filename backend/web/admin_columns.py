@@ -136,8 +136,9 @@ LIST_COLUMNS = {
     ),
     m.Invoice: (
         invoice_number,
-        "status", "company", column("Job", "job_id", transform=lambda pk: f"Job {pk}"),
-        column("Job site", "job__site__name"), "total", "currency",
+        "status", "payment_status", "company", column("Job", "job_id", transform=lambda pk: f"Job {pk}"),
+        column("Job site", "job__site__name"), "total", "paid_amount", "credited_amount",
+        "pending_amount", "currency",
     ),
     m.InvoiceLine: (
         identifier("Line"), invoice_reference("invoice"), invoice_company,

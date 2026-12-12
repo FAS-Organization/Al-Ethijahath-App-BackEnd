@@ -1193,6 +1193,124 @@ class PortalTests(APITestCase):
         self.assertIsNone(hydraulics.invoice_line_id)
         self.assertFalse(m.Invoice.objects.filter(pk=invoice.pk).exists())
 
+    def test_admin_invoice_payment_balances_and_filters(self):
+        now = timezone.now()
+        from zoneinfo import ZoneInfo
+        today = timezone.localdate(now, timezone=ZoneInfo(self.r.timezone))
+
+        def invoice(number, status="issued", total="100", overdue=False):
+            date = today - timedelta(days=2)
+            return m.Invoice.objects.create(
+                company=self.co, region=self.r, job=self.job(), currency="SAR", number=number,
+                status=status, issued_at=now if status == "issued" else None,
+                issue_date=date, due_date=today - timedelta(days=1) if overdue else today,
+                subtotal=Decimal(total), total=Decimal(total),
+            )
+
+        def payment(row, amount):
+            return m.Payment.objects.create(
+                invoice=row, amount=Decimal(amount), paid_at=now, method="cash",
+            )
+
+        def credit(row, amount, suffix):
+            return m.CreditNote.objects.create(
+                invoice=row, amount=Decimal(amount), number=f"CN-{row.pk}-{suffix}",
+                reason="Adjustment", created_by=self.staff,
+            )
+
+        unpaid = invoice("UNPAID", overdue=True)
+        partial = invoice("PARTIAL", overdue=True)
+        payment(partial, "10")
+        payment(partial, "20")
+        credit(partial, "5", 1)
+        credit(partial, "10", 2)
+        void_payment = payment(partial, "15")
+        void_payment.status = "void"
+        void_payment.voided_at = now
+        void_payment.voided_by = self.staff
+        void_payment.void_reason = "Correction"
+        void_payment.save()
+
+        paid = invoice("PAID", total="0.30", overdue=True)
+        payment(paid, "0.10")
+        payment(paid, "0.20")
+        credited = invoice("CREDITED", overdue=True)
+        credit(credited, "100", 1)
+        future = invoice("FUTURE")
+        payment(future, "25")
+        draft = invoice("DRAFT", status="draft", overdue=True)
+        void = invoice("VOID", status="void", overdue=True)
+
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("admin:web_invoice_changelist")
+        page = browser.get(url)
+        for name in ("payment_status", "paid_amount", "credited_amount", "pending_amount"):
+            self.assertContains(page, f"column-{name}")
+        cl = page.context["cl"]
+        rows = {row.pk: row for row in cl.result_list}
+        self.assertEqual(set(rows), {unpaid.pk, partial.pk, paid.pk, credited.pk, future.pk, draft.pk, void.pk})
+        for row in rows.values():
+            self.assertEqual(row._ledger_paid, row.amount_paid)
+            self.assertEqual(row._ledger_credited, row.amount_credited)
+            self.assertEqual(row._ledger_balance, row.balance_due)
+            self.assertEqual(row._ledger_payment_status, row.payment_status)
+            self.assertEqual(row._ledger_overdue, row.is_overdue)
+        self.assertEqual(cl.model_admin.pending_amount(rows[draft.pk]), None)
+        self.assertEqual(cl.model_admin.pending_amount(rows[void.pk]), "0.00")
+        self.assertEqual(cl.model_admin.paid_amount(rows[partial.pk]), "30.00")
+        self.assertEqual(cl.model_admin.credited_amount(rows[partial.pk]), "15.00")
+        self.assertEqual(cl.model_admin.pending_amount(rows[partial.pk]), "55.00")
+        self.assertContains(page, '<td class="field-payment_status">Partially paid</td>', html=True)
+        for lookup, expected in (
+            ({"payment_status": "unpaid"}, [unpaid]),
+            ({"payment_status": "partially_paid"}, [partial, future]),
+            ({"payment_status": "paid"}, [paid, credited]),
+            ({"payment_status": "not_payable"}, [draft, void]),
+            ({"overdue": "yes"}, [unpaid, partial]),
+            ({"overdue": "no"}, [paid, credited, future, draft, void]),
+            ({"overdue": "yes", "payment_status": "partially_paid"}, [partial]),
+        ):
+            result = browser.get(url, lookup).context["cl"].result_list
+            self.assertEqual({row.pk for row in result}, {row.pk for row in expected})
+        payments = browser.get(reverse("admin:web_payment_changelist")).context["cl"].result_list
+        self.assertEqual({row.pk for row in payments}, set(m.Payment.objects.values_list("pk", flat=True)))
+        self.assertIn(void_payment.pk, {row.pk for row in payments})
+
+    def test_admin_invoice_overdue_uses_local_date_and_region_scope(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        manager = m.User.objects.create_user(
+            "invoice-manager@example.com", "Test-462!word", is_staff=True,
+            is_active=True, account_status="active",
+        )
+        manager.groups.add(Group.objects.get(name="Manager"))
+        m.EmployeeProfile.objects.create(user=manager, region=self.r, employee_id="INV-MGR")
+        m.Region.objects.filter(pk=self.j.pk).update(timezone="Asia/Dubai")
+        now = timezone.now().replace(hour=20, minute=30, second=0, microsecond=0)
+        # Same UTC due date: Riyadh is still on that date, Dubai is already tomorrow.
+        def invoice(job, number):
+            return m.Invoice.objects.create(
+                job=job, company=job.company, region=job.region, currency=job.region.currency,
+                number=number, status="issued", issued_at=now - timedelta(days=1),
+                issue_date=now.date() - timedelta(days=1), due_date=now.date(),
+                subtotal=Decimal("100"), total=Decimal("100"),
+            )
+        regional = invoice(self.job(), "LOCAL")
+        other = invoice(m.ServiceJob.objects.create(
+            company=self.co2, site=self.site2, region=self.j, job_type="service",
+            description="Other region",
+        ), "OTHER")
+        browser = Client()
+        url = reverse("admin:web_invoice_changelist")
+        browser.force_login(self.staff)
+        with patch("web.portal_admin.timezone.now", return_value=now):
+            self.assertEqual(list(browser.get(url, {"overdue": "yes"}).context["cl"].result_list), [other])
+            self.assertEqual(list(browser.get(url, {"overdue": "no"}).context["cl"].result_list), [regional])
+            browser.force_login(manager)
+            self.assertEqual(list(browser.get(url, {"payment_status": "unpaid"}).context["cl"].result_list),
+                             [regional])
+            self.assertFalse(list(browser.get(url, {"overdue": "yes"}).context["cl"].result_list))
+
     def test_credits_separate_from_payments_and_preserve_invoice(self):
         invoice = self.invoice()
         m.Payment.objects.create(
