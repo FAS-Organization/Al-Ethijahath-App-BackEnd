@@ -60,7 +60,7 @@ def source_region_id(source):
 def eligible(model, child, rows, parents, instance):
     first = parents[0]
     if model is m.Invoice and child == "job":
-        return rows.filter(company_id=first.pk)
+        return rows.filter(company_id=first.pk).exclude(status=m.ServiceJob.Status.CANCELLED)
     if model is m.CustomerSite:
         return rows.filter(pk=first.region_id) if first.region_id else rows
     if model in (m.ServiceJob, m.Invoice, m.Quotation) and child == "region":
@@ -73,7 +73,22 @@ def eligible(model, child, rows, parents, instance):
         return rows.filter(job_equipment=first)
     if child in ("site", "current_site", "equipment"):
         company_id = first.company_id if child == "equipment" else first.pk
-        return rows.filter(company_id=company_id)
+        rows = rows.filter(company_id=company_id)
+        if model is m.JobEquipment:
+            return rows.filter(is_retired=False)
+        if model in (m.ServiceJob, m.Equipment):
+            return rows.filter(is_active=True)
+        return rows
+    if model is m.InspectionReport and child == "previous_version":
+        try:
+            version = int(parents[1])
+        except (TypeError, ValueError, OverflowError):
+            return rows.none()
+        if not 1 < version <= 2147483647:
+            return rows.none()
+        return rows.filter(
+            job_equipment=first, version__lt=version, next_version__isnull=True,
+        ).exclude(pk=instance.pk)
     if child == "amc_coverage":
         return rows.filter(equipment=first)
     if model in (m.InspectionReport, m.JobCompletionCard):
@@ -126,6 +141,9 @@ def dependent_form(base, model, request):
         request.user.is_superuser or not request.user.groups.filter(name="Technician").exists()
     ):
         rules = {"assignment": ("job_equipment",), "technician": ("assignment",)}
+
+    if model is m.InspectionReport:
+        rules = {**rules, "previous_version": ("job_equipment", "version")}
 
     class RelatedForm(base):
         class Media:

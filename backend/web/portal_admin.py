@@ -255,6 +255,33 @@ class ReadOnlyAdmin(ScopedAdmin):
         return False
 
 
+class GeneratedDocumentAdmin(ReadOnlyAdmin):
+    list_filter = ("template__document_type", "status", "visibility", "generated_at")
+
+
+class NotificationReadFilter(admin.SimpleListFilter):
+    title = "Read status"
+    parameter_name = "read_status"
+
+    def lookups(self, request, model_admin):
+        return (("unread", "Unread"), ("read", "Read"))
+
+    def queryset(self, request, queryset):
+        if self.value() in ("read", "unread"):
+            return queryset.filter(read_at__isnull=self.value() == "unread")
+        return queryset
+
+
+class NotificationAdmin(ReadOnlyAdmin):
+    list_display = ("title", "recipient", "event_type", "read_status", "created_at")
+    list_filter = (NotificationReadFilter, "event_type", "created_at")
+    search_fields = ("title", "recipient__email")
+
+    @admin.display(description="Read status", ordering="read_at")
+    def read_status(self, obj):
+        return "Read" if obj.read_at else "Unread"
+
+
 class EmployeeAdmin(SuperuserManagement, ScopedAdmin):
     pass
 
@@ -1071,8 +1098,8 @@ ADMIN_CLASSES = {
     m.RescheduleRequest: RescheduleAdmin,
     m.EmailApprovalSubmission: ReturnedReportAdmin,
     m.DocumentApproval: ReadOnlyAdmin,
-    m.GeneratedDocument: ReadOnlyAdmin,
-    m.Notification: ReadOnlyAdmin,
+    m.GeneratedDocument: GeneratedDocumentAdmin,
+    m.Notification: NotificationAdmin,
     m.NotificationDelivery: ReadOnlyAdmin,
     m.QuoteEmailRequest: ReadOnlyAdmin,
     m.RentalOrderLine: ReadOnlyAdmin,

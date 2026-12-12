@@ -52,6 +52,92 @@ class PortalTests(APITestCase):
         )
         self.client.force_authenticate(self.owner)
 
+    def test_admin_new_choices_and_saved_references(self):
+        browser = Client()
+        browser.force_login(self.staff)
+        machine, _ = self.machine_and_technician()
+        invoice = m.Invoice.objects.create(
+            job=machine.job, company=self.co, region=self.r, currency="SAR",
+            due_date=timezone.localdate() + timedelta(days=7),
+        )
+        self.site.is_active = False
+        self.site.save(update_fields=["is_active"])
+        self.e.is_retired = True
+        self.e.save(update_fields=["is_retired"])
+        job = machine.job
+        job.status = "cancelled"
+        job.save(update_fields=["status"])
+        active_site = m.CustomerSite.objects.create(company=self.co, region=self.r, name="New")
+        active_equipment = m.Equipment.objects.create(
+            company=self.co, current_site=active_site, equipment_type=self.e.equipment_type,
+        )
+        open_job = self.job()
+        for obj, parent, child, saved, available in (
+            (job, "company", "site", self.site, active_site),
+            (self.e, "company", "current_site", self.site, active_site),
+            (machine, "job", "equipment", self.e, active_equipment),
+            (invoice, "company", "job", job, open_job),
+        ):
+            with self.subTest(field=child):
+                prefix = "admin:web_" + obj._meta.model_name
+                parent_id = getattr(obj, parent + "_id")
+                page = browser.get(reverse(prefix + "_add"), {"choice_" + parent: parent_id})
+                form = page.context["adminform"].form
+                self.assertIn(available, form.fields[child].queryset)
+                self.assertNotIn(saved, form.fields[child].queryset)
+                posted = type(form)(data={parent: parent_id, child: saved.pk})
+                with self.assertRaises(ValidationError):
+                    posted.fields[child].clean(saved.pk)
+                page = browser.get(reverse(prefix + "_change", args=[obj.pk]))
+                field = page.context["adminform"].form.fields[child]
+                self.assertEqual(field.clean(saved.pk), saved)
+
+    def test_admin_inspection_previous_choices(self):
+        first = self.report()
+        machine = first.job_equipment
+        other = m.JobEquipment.objects.create(job=self.job(), equipment=self.e, suffix="B")
+        second = m.InspectionReport.objects.create(
+            job_equipment=machine, technician=first.technician, inspected_at=timezone.now(),
+            version=2, previous_version=first,
+        )
+        m.InspectionReport.objects.create(
+            job_equipment=other, technician=first.technician, inspected_at=timezone.now(),
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        for version, expected in ((1, []), (2, []), (3, [second]), ("bad", [])):
+            page = browser.get(reverse("admin:web_inspectionreport_add"), {
+                "choice_job_equipment": machine.pk, "choice_version": version,
+            })
+            field = page.context["adminform"].form.fields["previous_version"]
+            self.assertEqual(list(field.queryset), expected)
+        page = browser.get(reverse("admin:web_inspectionreport_change", args=[second.pk]))
+        self.assertEqual(list(page.context["adminform"].form.fields["previous_version"].queryset), [first])
+
+    def test_admin_notification_and_document_filters(self):
+        browser = Client()
+        browser.force_login(self.staff)
+        for key, read_at in (("Seen", timezone.now()), ("New", None)):
+            m.Notification.objects.create(
+                recipient=self.owner, event_type="assignment", title=key, message="Test",
+                event_key=key, read_at=read_at,
+            )
+        page = browser.get(reverse("admin:web_notification_changelist"), {"read_status": "unread"})
+        self.assertEqual([row.title for row in page.context["cl"].result_list], ["New"])
+        for name in ("title", "recipient", "read_status", "event_type", "created_at"):
+            self.assertContains(page, "field-" + name)
+        doc = m.GeneratedDocument.objects.create(
+            invoice=self.invoice(), document_number="TEST-1", status="ready",
+            template=m.DocumentTemplate.objects.get(document_type="invoice", is_active=True),
+            generated_at=timezone.now(), visibility="customer",
+        )
+        url = reverse("admin:web_generateddocument_changelist")
+        for lookup, value in (("template__document_type__exact", "inspection"),
+                              ("visibility__exact", "internal"), ("status__exact", "failed"),
+                              ("generated_at__isnull", "True")):
+            self.assertFalse(list(browser.get(url, {lookup: value}).context["cl"].result_list))
+        self.assertEqual(list(browser.get(url).context["cl"].result_list), [doc])
+
     def test_document_template_admin_requires_a_json_object(self):
         browser = Client()
         browser.force_login(self.staff)
@@ -129,7 +215,10 @@ class PortalTests(APITestCase):
         page = browser.get(add, {"choice_company": self.co.pk, "choice_site": retired_site.pk})
         self.assertContains(page, 'data-depends-on="company"')
         form = page.context["adminform"].form
-        self.assertSetEqual(set(form.fields["site"].queryset), {self.site, retired_site})
+        self.assertSetEqual(set(form.fields["site"].queryset), {self.site})
+        self.assertFalse(form.fields["region"].queryset.exists())
+        page = browser.get(add, {"choice_company": self.co.pk, "choice_site": self.site.pk})
+        form = page.context["adminform"].form
         self.assertEqual(list(form.fields["region"].queryset), [self.r])
         edit = reverse("admin:web_equipment_change", args=[self.e.pk])
         form = browser.get(edit).context["adminform"].form
