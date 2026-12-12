@@ -722,7 +722,7 @@ class RentalOrderAdmin(ReadOnlyOperations):
 
 class RescheduleAdmin(ReadOnlyOperations):
     tasks = (("visit-review", "Review requested date"),)
-    list_display = ("id", "appointment", "proposed_date", "status", "staff_actions")
+    list_display = ("id", "staff_actions")
 
 
 class WorkStatusForm(forms.ModelForm):
@@ -784,7 +784,7 @@ class MachineAdmin(WorkflowAdmin):
 
     tasks = (("assign", "Assign technician"), ("service-progress", "Record progress"))
     list_display = (
-        "__str__",
+        "machine_reference",
         "job_company",
         "job_site",
         "equipment",
@@ -844,6 +844,10 @@ class MachineAdmin(WorkflowAdmin):
 
         return form
 
+    @admin.display(description="Job equipment", ordering="job_id")
+    def machine_reference(self, obj):
+        return obj.reference
+
     @admin.display(description="Company", ordering="job__company__name")
     def job_company(self, obj):
         return obj.job.company.name
@@ -898,7 +902,7 @@ class AssignmentAdmin(ReadOnlyOperations):
 
     tasks = (("assignment-respond", "Accept or decline"),)
     list_display = (
-        "id", "job_equipment", "technician", "purpose", "work_status", "assignment_status",
+        "id", "technician", "purpose", "work_status", "assignment_status",
         "staff_actions",
     )
     list_select_related = ("job_equipment", "technician__user")
@@ -1036,8 +1040,12 @@ class AppointmentAdmin(ScopedAdmin):
 
 class EquipmentAdmin(ScopedAdmin):
     search_fields = ("serial_number", "customer_asset_number", "model_name", "brand", "company__name")
-    list_display = ("__str__", "company_name")
+    list_display = ("equipment_reference", "company_name")
     list_filter = (("company", admin.RelatedOnlyFieldListFilter), "is_retired")
+
+    @admin.display(description="Equipment", ordering="serial_number")
+    def equipment_reference(self, obj):
+        return str(obj)
 
     @admin.display(description="Company", ordering="company__name")
     def company_name(self, obj):

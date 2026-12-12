@@ -88,6 +88,17 @@ invoice_job = column("Job", "invoice__job_id", transform=lambda pk: f"Job {pk}")
 
 
 LIST_COLUMNS = {
+    m.ServiceJob: (column("Job", "pk", transform=lambda pk: f"Job {pk}"),),
+    m.RentalOrder: (column("Order", "pk", transform=lambda pk: f"RNT-{pk}"),),
+    m.JobAssignment: (
+        identifier("Assignment"), *machine_context("job_equipment"),
+    ),
+    m.RescheduleRequest: (
+        identifier("Request"), *machine_context("appointment__job_equipment"),
+        column("Purpose", "appointment__get_purpose_display", ordering="appointment__purpose",
+               transform=lambda display: display()),
+        "original_start", "proposed_date", "status",
+    ),
     m.ServiceUpdate: (
         identifier("Update"), "status", *machine_context("job_equipment"),
         column("Update time", "event_at"),

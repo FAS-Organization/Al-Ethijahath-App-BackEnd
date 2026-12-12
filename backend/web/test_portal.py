@@ -429,6 +429,26 @@ class PortalTests(APITestCase):
         detail = browser.get(reverse("admin:web_serviceupdate_change", args=[update.pk]))
         self.assertContains(detail, context)
 
+    def test_equipment_and_rental_order_links_keep_context_in_columns(self):
+        from web.admin_labels import staff_label
+
+        browser = Client()
+        browser.force_login(self.staff)
+        order = m.RentalOrder.objects.create(company=self.co, region=self.r)
+        for obj, label, fields in (
+            (self.e, str(self.e), ("company_name",)),
+            (order, f"RNT-{order.pk}", ("region", "company", "status", "created_at")),
+        ):
+            with self.subTest(model=obj._meta.model_name):
+                prefix = f"admin:web_{obj._meta.model_name}"
+                page = browser.get(reverse(prefix + "_changelist"))
+                url = reverse(prefix + "_change", args=[obj.pk])
+                self.assertContains(page, f'<a href="{url}">{label}</a>')
+                self.assertNotContains(page, staff_label(obj))
+                self.assertContains(page, self.co.name)
+                for field in fields:
+                    self.assertContains(page, f"field-{field}")
+
     def test_admin_job_and_inspection_context(self):
         from web.admin_labels import ADMIN_LABELS, staff_label
 
@@ -437,9 +457,14 @@ class PortalTests(APITestCase):
         place = f"{self.co.name} · {self.site.name}"
         browser = Client()
         browser.force_login(self.staff)
-        for name in ("web_servicejob_changelist", "web_jobequipment_add"):
-            page = browser.get(reverse("admin:" + name))
-            self.assertContains(page, f"Job {machine.job_id} · {place}")
+        page = browser.get(reverse("admin:web_jobequipment_add"))
+        self.assertContains(page, f"Job {machine.job_id} · {place}")
+        page = browser.get(reverse("admin:web_servicejob_changelist"))
+        job_url = reverse("admin:web_servicejob_change", args=[machine.job_id])
+        self.assertContains(page, f'<a href="{job_url}">Job {machine.job_id}</a>')
+        self.assertNotContains(page, staff_label(machine.job))
+        for field in ("company", "job_site", "job_equipment"):
+            self.assertContains(page, f"field-{field}")
         page = browser.get(reverse("admin:web_inspectionreport_changelist"))
         for column, value in (
             ("inspection_reference", f"{machine.reference} · v1"),
@@ -479,7 +504,6 @@ class PortalTests(APITestCase):
             reverse("admin:web_serviceappointment_changelist"),
             reverse("admin:web_serviceappointment_change", args=[visit.pk]),
             reverse("admin:web_serviceappointment_history", args=[visit.pk]),
-            reverse("admin:web_reschedulerequest_changelist"),
             reverse("admin:web_reschedulerequest_change", args=[reschedule.pk]),
         )
         for url in visit_routes:
@@ -488,6 +512,30 @@ class PortalTests(APITestCase):
                 self.assertContains(page, label)
                 self.assertNotContains(page, f"ServiceAppointment object ({visit.pk})")
                 self.assertNotContains(page, f"RescheduleRequest object ({reschedule.pk})")
+
+        # The request list shows its short link and context in separate cells.
+        page = browser.get(reverse("admin:web_reschedulerequest_changelist"))
+        from web.admin_labels import staff_label
+        request_url = reverse("admin:web_reschedulerequest_change", args=[reschedule.pk])
+        self.assertContains(page, f'<a href="{request_url}">#{reschedule.pk}</a>')
+        self.assertNotContains(page, staff_label(reschedule))
+        for field, value in (
+            ("job_equipment", machine.reference), ("company", self.co.name),
+            ("job_site", self.site.name), ("equipment", str(self.e)),
+            ("purpose", visit.get_purpose_display()), ("status", reschedule.get_status_display()),
+        ):
+            self.assertContains(page, f'field-{field}')
+            self.assertContains(page, value)
+        self.assertContains(page, reverse("portal-workflow", args=["visit-review", reschedule.pk]))
+
+        machine_page = browser.get(reverse("admin:web_jobequipment_changelist"))
+        machine_url = reverse("admin:web_jobequipment_change", args=[machine.pk])
+        self.assertContains(machine_page, f'<a href="{machine_url}">{machine.reference}</a>')
+        self.assertNotContains(machine_page, staff_label(machine))
+        for field in ("job_company", "job_site", "equipment", "technician_assignments"):
+            self.assertContains(machine_page, f'field-{field}')
+        self.assertContains(machine_page, reverse("portal-workflow", args=["assign", machine.pk]))
+        self.assertContains(browser.get(machine_url), staff_label(machine))
 
     def test_admin_tablet_selects_authorized_signer_and_current_pdf(self):
         from web.publication import publish
@@ -710,6 +758,12 @@ class PortalTests(APITestCase):
         browser = Client()
         browser.force_login(self.staff)
         page = browser.get(reverse("admin:web_jobassignment_changelist"))
+        url = reverse("admin:web_jobassignment_change", args=[assignment.pk])
+        self.assertContains(page, f'<a href="{url}">#{assignment.pk}</a>')
+        for field in ("job_equipment", "company", "job_site", "equipment", "technician", "purpose"):
+            self.assertContains(page, f'field-{field}')
+        for value in (machine.reference, self.co.name, self.site.name, str(self.e), str(tech)):
+            self.assertContains(page, value)
         self.assertContains(page, "Work status")
         self.assertContains(page, "Assignment status")
         self.assertContains(page, '<td class="field-work_status">Completed</td>', html=True)
