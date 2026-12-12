@@ -12,8 +12,10 @@ from django.utils.html import format_html, format_html_join
 
 from . import models as m
 from .appointment_schedule import (
+    ACTIVE_APPOINTMENT_STATUSES,
     OPEN_RESCHEDULE_STATUSES,
     SCHEDULE_TIME_FIELDS,
+    duplicate_appointment_message,
     record_schedule_change,
 )
 from .inspection_state import FINALIZED_INTERNAL, inspection_status_label, is_finalized_internal
@@ -1020,11 +1022,37 @@ class AppointmentForm(forms.ModelForm):
             "data-appointment-id": self.instance.pk or "",
         })
 
+    def check_duplicate(self, cleaned, current=None):
+        required = ("job_equipment", "technician", "purpose", "status", *SCHEDULE_TIME_FIELDS)
+        if not all(field in cleaned for field in required):
+            return
+        machine_id = cleaned["job_equipment"].pk
+        technician = cleaned["technician"]
+        technician_id = technician.pk if technician else None
+        start, end = (cleaned[field] for field in SCHEDULE_TIME_FIELDS)
+        if current and (
+            machine_id, technician_id, cleaned["purpose"], start, end,
+            cleaned["status"] in ACTIVE_APPOINTMENT_STATUSES,
+        ) == (
+            current.job_equipment_id, current.technician_id, current.purpose,
+            current.scheduled_start, current.scheduled_end,
+            current.status in ACTIVE_APPOINTMENT_STATUSES,
+        ):
+            # Existing overlaps must not prevent unrelated edits or cancellation.
+            return
+        conflict = duplicate_appointment_message(
+            machine_id=machine_id, technician_id=technician_id, purpose=cleaned["purpose"],
+            status=cleaned["status"], start=start, end=end, appointment_id=self.instance.pk,
+        )
+        if conflict:
+            raise ValidationError(conflict)
+
     def clean(self):
         cleaned = super().clean()
         self.previous_schedule = None
         if self.instance._state.adding:
             cleaned["schedule_version"] = 1
+            self.check_duplicate(cleaned)
             return cleaned
 
         # Django admin wraps the change POST in a transaction. Hold the same
@@ -1040,6 +1068,7 @@ class AppointmentForm(forms.ModelForm):
         for field, previous in zip(SCHEDULE_TIME_FIELDS, previous_times):
             if field not in self.changed_data:
                 cleaned[field] = previous
+        self.check_duplicate(cleaned, current)
         if tuple(cleaned[field] for field in SCHEDULE_TIME_FIELDS) == previous_times:
             return cleaned
 

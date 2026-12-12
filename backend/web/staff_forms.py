@@ -665,6 +665,16 @@ def workflow(request, task, pk):
             if revising:
                 messages.success(request, f"Draft revision v{response.data['version']} is ready to edit.")
                 return redirect(reverse(f"admin:web_{model._meta.model_name}_change", args=[response.data["id"]]))
+            if task == "assign":
+                if response.status_code == 200:
+                    messages.info(request, "This technician is already assigned to this visit purpose.")
+                elif m.JobAssignment.objects.filter(
+                    pk=response.data["id"], previous_assignment__status=m.JobAssignment.Status.REASSIGNED,
+                ).exists():
+                    messages.success(request, "Technician reassigned successfully.")
+                else:
+                    messages.success(request, "Technician assigned successfully.")
+                return redirect(reverse("admin:web_jobequipment_changelist"))
             message = (
                 "Quotation issued and PDF generated."
                 if task == "quotation-issue" else title + " completed."

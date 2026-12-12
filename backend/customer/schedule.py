@@ -8,7 +8,9 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 
-from web.appointment_schedule import OPEN_RESCHEDULE_STATUSES as OPEN, record_schedule_change
+from web.appointment_schedule import (
+    OPEN_RESCHEDULE_STATUSES as OPEN, duplicate_appointment_message, record_schedule_change,
+)
 from web.models import (
     AMCEquipmentCoverage,
     AMCMonthlySummary,
@@ -293,6 +295,12 @@ def review(request, pk):
             or v.status not in ("planned", "confirmed")
         ):
             raise ValidationError("Confirm an exact future time on the agreed date.")
+        conflict = duplicate_appointment_message(
+            machine_id=v.job_equipment_id, technician_id=v.technician_id, purpose=v.purpose,
+            status="confirmed", start=start, end=end, appointment_id=v.pk,
+        )
+        if conflict:
+            raise ValidationError(conflict)
         previous_times = (v.scheduled_start, v.scheduled_end)
         v.scheduled_start, v.scheduled_end, v.status = start, end, "confirmed"
         v.schedule_version += 1

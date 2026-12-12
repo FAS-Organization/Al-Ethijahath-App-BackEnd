@@ -99,7 +99,7 @@ def eligible(model, child, rows, parents, instance):
             job_equipment=first, version__lt=version, next_version__isnull=True,
         ).exclude(pk=instance.pk)
     if child == "amc_coverage":
-        return rows.filter(equipment=first)
+        return rows.filter(equipment=first, is_active=True)
     if model in (m.InspectionReport, m.JobCompletionCard):
         purpose = "inspection" if model is m.InspectionReport else "repair"
         rows = rows.filter(job_equipment=first, purpose=purpose)

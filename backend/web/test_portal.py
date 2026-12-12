@@ -1721,6 +1721,121 @@ class PortalTests(APITestCase):
         self.assertEqual(browser.post(edit, {**data, "assignment": assignment.pk,
                                             "technician": tech.pk}).status_code, 302)
 
+    def test_admin_amc_coverage_excludes_inactive_but_preserves_expired_and_saved(self):
+        machine, _ = self.machine_and_technician()
+        today = timezone.localdate()
+
+        def coverage(number, active):
+            contract = m.AMCContract.objects.create(
+                company=self.co, contract_number=number, status="expired",
+                start_date=today - timedelta(days=90), end_date=today - timedelta(days=1),
+            )
+            return m.AMCEquipmentCoverage.objects.create(
+                contract=contract, equipment=self.e, internal_reference=number,
+                start_date=contract.start_date, end_date=contract.end_date, is_active=active,
+            )
+
+        expired = coverage("AMC-EXPIRED", True)
+        inactive = coverage("AMC-INACTIVE", False)
+        machine.amc_coverage = inactive
+        machine.save(update_fields=["amc_coverage"])
+        browser = Client()
+        browser.force_login(self.staff)
+        add = reverse("admin:web_jobequipment_add")
+        params = {"choice_job": machine.job_id, "choice_equipment": self.e.pk}
+        form = browser.get(add, params).context["adminform"].form
+        self.assertEqual(list(form.fields["amc_coverage"].queryset), [expired])
+        posted = type(form)(data={"job": machine.job_id, "equipment": self.e.pk,
+                                  "amc_coverage": inactive.pk})
+        with self.assertRaises(ValidationError):
+            posted.fields["amc_coverage"].clean(inactive.pk)
+        edit = reverse("admin:web_jobequipment_change", args=[machine.pk])
+        self.assertEqual(set(browser.get(edit).context["adminform"].form.fields["amc_coverage"].queryset),
+                         {expired, inactive})
+        inactive.is_active = True
+        inactive.save(update_fields=["is_active"])
+        self.assertEqual(set(browser.get(add, params).context["adminform"].form.fields["amc_coverage"].queryset),
+                         {expired, inactive})
+
+    def test_admin_duplicate_appointment_validation_and_reschedule(self):
+        machine, tech = self.machine_and_technician()
+        tech.user.groups.add(Group.objects.get_or_create(name="Technician")[0])
+        start = (timezone.now() + timedelta(days=4)).replace(hour=10, minute=0, second=0, microsecond=0)
+        end = start + timedelta(hours=1)
+        existing = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=tech, purpose="maintenance", status="planned",
+            scheduled_start=start, scheduled_end=end,
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        add = reverse("admin:web_serviceappointment_add")
+        def times(begin, finish):
+            return {"scheduled_start": begin.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "scheduled_end": finish.strftime("%Y-%m-%dT%H:%M:%S")}
+        data = {"job_equipment": machine.pk, "technician": tech.pk, "purpose": "maintenance",
+                "status": "planned", "schedule_version": 1,
+                **times(start + timedelta(minutes=30), end + timedelta(minutes=30))}
+        for status in ("planned", "confirmed", "in_progress"):
+            response = browser.post(add, {**data, "status": status})
+            self.assertContains(response, "Scheduling conflict with appointment #")
+        self.assertEqual(m.ServiceAppointment.objects.count(), 1)
+        for extra in (
+            {"status": "cancelled"}, {"purpose": "inspection"}, {"technician": ""},
+            times(end, end + timedelta(hours=1)),
+        ):
+            self.assertEqual(browser.post(add, {**data, **extra}).status_code, 302)
+        later = m.ServiceAppointment.objects.get(scheduled_start=end)
+        edit = reverse("admin:web_serviceappointment_change", args=[later.pk])
+        self.assertContains(browser.post(edit, data), "Scheduling conflict with appointment #")
+        later.refresh_from_db()
+        self.assertEqual(later.scheduled_start, end)
+        # Existing appointments are not considered conflicts with themselves.
+        self.assertEqual(browser.post(edit, {**data, **times(end, end + timedelta(hours=1))}).status_code, 302)
+        mover = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=tech, purpose="maintenance",
+            scheduled_start=start + timedelta(days=1), scheduled_end=end + timedelta(days=1),
+        )
+        r = self.post(C + f"appointments/{mover.pk}/reschedule/",
+                      {"date": str(start.date()),
+                       "reason": "Change visit"}, 201)
+        self.client.force_authenticate(self.staff)
+        action = S + f"reschedules/{r['id']}/review/"
+        response = self.client.post(action, {"action": "confirm", "start": start.isoformat(),
+                                             "end": end.isoformat()}, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Scheduling conflict", str(response.data))
+        mover.refresh_from_db()
+        self.assertEqual(mover.scheduled_start, start + timedelta(days=1))
+        self.assertEqual(m.RescheduleRequest.objects.get(pk=r["id"]).status, "pending")
+
+    def test_admin_assignment_feedback_distinguishes_new_duplicate_and_reassignment(self):
+        group = Group.objects.get_or_create(name="Technician")[0]
+        machine, _ = self.machine_and_technician()
+        technicians = []
+        for i in range(2):
+            user = m.User.objects.create_user(
+                f"dispatch-{i}@example.com", "Test-462!word",
+                is_active=True, is_staff=True, account_status="active",
+            )
+            user.groups.add(group)
+            technicians.append(m.EmployeeProfile.objects.create(
+                user=user, region=self.r, employee_id=f"DISPATCH-{i}",
+            ))
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("portal-workflow", args=["assign", machine.pk])
+        data = {"technician_id": technicians[0].pk, "purpose": "inspection"}
+        self.assertContains(browser.post(url, data, follow=True), "Technician assigned successfully.")
+        self.assertContains(browser.post(url, data, follow=True), "This technician is already assigned")
+        self.assertEqual(machine.assignments.count(), 1)
+        self.assertContains(browser.post(url, {**data, "technician_id": technicians[1].pk,
+                                               "reason": "Handoff"}, follow=True),
+                            "Technician reassigned successfully.")
+        self.assertEqual(machine.assignments.count(), 2)
+        self.assertContains(browser.post(url, {**data, "purpose": "repair"}, follow=True),
+                            "Technician assigned successfully.")
+        self.assertEqual(machine.assignments.count(), 3)
+
     def test_admin_appointment_overlap_warning_is_advisory(self):
         machine, tech = self.machine_and_technician()
         tech.user.groups.add(Group.objects.get_or_create(name="Technician")[0])
@@ -1769,8 +1884,11 @@ class PortalTests(APITestCase):
             "request_id": request["id"], "start": start.isoformat(), "end": end.isoformat(),
         }).json(), {"conflicts": []})
 
+        other_machine = m.JobEquipment.objects.create(
+            job=self.job(), equipment=self.e, suffix="B",
+        )
         response = browser.post(add, {
-            **params, "job_equipment": machine.pk, "purpose": "maintenance", "schedule_version": 1,
+            **params, "job_equipment": other_machine.pk, "purpose": "maintenance", "schedule_version": 1,
         })
         self.assertEqual(response.status_code, 302)
         self.assertEqual(m.ServiceAppointment.objects.count(), 3)
