@@ -4,7 +4,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import CharField, Exists, F, Max, OuterRef, Prefetch, Q
+from django.db.models import Case, CharField, Exists, F, Max, OuterRef, Prefetch, Q, Subquery, Value, When
 from django.db.models.functions import Cast, Concat
 from django.urls import reverse
 from django.utils import timezone
@@ -898,6 +898,8 @@ class MachineAdmin(WorkflowAdmin):
         "job_company",
         "job_site",
         "equipment",
+        "work_status",
+        "quotation_status",
         "technician_assignments",
         "staff_actions",
     )
@@ -966,10 +968,51 @@ class MachineAdmin(WorkflowAdmin):
     def job_site(self, obj):
         return obj.job.site.name
 
+    def can_view_quotation_status(self, request):
+        return (
+            request.user.has_perm("web.view_quotation")
+            or request.user.has_perm("web.change_quotation")
+        )
+
+    def get_list_display(self, request):
+        columns = super().get_list_display(request)
+        if not self.can_view_quotation_status(request):
+            return tuple(field for field in columns if field != "quotation_status")
+        return columns
+
+    @admin.display(description="Work status", ordering="status")
+    def work_status(self, obj):
+        return obj.get_status_display()
+
+    @admin.display(description="Quotation status", ordering="_quotation_status")
+    def quotation_status(self, obj):
+        return dict(m.Quotation.Status.choices).get(obj._quotation_status, "Not created")
+
     def get_queryset(self, request):
         machines = super().get_queryset(request).select_related(
             "job__company", "job__site", "equipment"
         )
+        if self.can_view_quotation_status(request):
+            status = m.Quotation.Status
+            now = timezone.now()
+            # An approved quote remains relevant even if a newer draft exists.
+            # A live sent quote also takes precedence over an unissued revision.
+            quotes = scoped(m.Quotation.objects.all(), request.user).filter(
+                job_equipment_id=OuterRef("pk"),
+            ).annotate(
+                approval_priority=Case(
+                    When(status=status.APPROVED, then=Value(0)),
+                    When(status=status.SENT, expires_at__gt=now, then=Value(1)),
+                    default=Value(2),
+                ),
+                visible_status=Case(
+                    When(status=status.SENT, expires_at__lte=now, then=Value(status.EXPIRED)),
+                    default=F("status"), output_field=CharField(),
+                ),
+            ).order_by("approval_priority", "-version", "-pk")
+            machines = machines.annotate(
+                _quotation_status=Subquery(quotes.values("visible_status")[:1]),
+            )
         if not request.user.has_perms(["web.view_jobassignment"]) and not request.user.has_perm(
             "web.change_jobassignment"
         ):

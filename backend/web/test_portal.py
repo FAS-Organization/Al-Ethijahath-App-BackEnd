@@ -973,6 +973,80 @@ class PortalTests(APITestCase):
             response.context["form"].non_field_errors(),
         )
 
+    def test_admin_job_equipment_work_and_quotation_status_columns(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        manager = m.User.objects.create_user(
+            "status-manager@example.com", "Test-462!word", is_staff=True,
+            is_active=True, account_status="active",
+        )
+        manager.groups.add(Group.objects.get(name="Manager"))
+        m.EmployeeProfile.objects.create(user=manager, region=self.r, employee_id="STATUS-MGR")
+        technician = m.User.objects.create_user(
+            "status-tech@example.com", "Test-462!word", is_staff=True,
+            is_active=True, account_status="active",
+        )
+        technician.groups.add(Group.objects.get(name="Technician"))
+        tech = m.EmployeeProfile.objects.create(user=technician, region=self.r, employee_id="STATUS-TECH")
+        now = timezone.now()
+
+        def machine(status):
+            return m.JobEquipment.objects.create(
+                job=self.job(), equipment=self.e, suffix="A",
+                assigned_technician=tech, status=status,
+            )
+
+        def quote(row, version, status, expired=False):
+            report = row.inspectionreport_versions.first()
+            if report is None:
+                report = m.InspectionReport.objects.create(
+                    job_equipment=row, technician=tech, inspected_at=now, status="approved",
+                )
+            values = {}
+            if status != "draft":
+                values.update(number=f"STATUS-{row.pk}-{version}", sent_at=now - timedelta(days=2),
+                              expires_at=now + timedelta(days=-1 if expired else 2))
+            if status in ("approved", "rejected"):
+                values["decided_at"] = now
+            return m.Quotation.objects.create(
+                job_equipment=row, inspection_report=report, region=self.r, currency="SAR",
+                version=version, status=status, **values,
+            )
+
+        approved = machine("scheduled")
+        quote(approved, 1, "approved")
+        quote(approved, 2, "draft")
+        sent = machine("awaiting_approval")
+        quote(sent, 1, "sent")
+        quote(sent, 2, "draft")
+        expired = machine("quotation")
+        quote(expired, 1, "sent", expired=True)
+        draft = machine("inspection")
+        quote(draft, 1, "draft")
+        rejected = machine("quotation")
+        quote(rejected, 1, "rejected")
+        new = machine("not_started")
+
+        browser = Client()
+        url = reverse("admin:web_jobequipment_changelist")
+        for user in (self.staff, manager):
+            browser.force_login(user)
+            page = browser.get(url)
+            self.assertContains(page, "column-work_status")
+            self.assertContains(page, "column-quotation_status")
+            self.assertContains(page, '<td class="field-work_status">Scheduled</td>', html=True)
+            self.assertContains(page, '<td class="field-quotation_status">Approved</td>', html=True)
+            cl = page.context["cl"]
+            self.assertEqual({row.pk: cl.model_admin.quotation_status(row) for row in cl.result_list}, {
+                approved.pk: "Approved", sent.pk: "Sent", expired.pk: "Expired",
+                draft.pk: "Draft", rejected.pk: "Rejected", new.pk: "Not created",
+            })
+            self.assertEqual(browser.get(url, {"status__exact": "scheduled"}).context["cl"].result_list[0].pk,
+                             approved.pk)
+        browser.force_login(technician)
+        page = browser.get(url)
+        self.assertContains(page, "column-work_status")
+        self.assertNotContains(page, "column-quotation_status")
+
     def test_assignment_list_shows_completed_equipment_and_accepted_assignment(self):
         machine, tech = self.machine_and_technician()
         machine.status = m.JobEquipment.Status.COMPLETED
