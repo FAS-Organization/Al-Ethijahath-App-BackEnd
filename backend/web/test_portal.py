@@ -2108,6 +2108,84 @@ class PortalTests(APITestCase):
             "request_id": request["id"], "start": start.isoformat(), "end": end.isoformat(),
         }).json()["conflicts"]), 1)
 
+    def test_service_progress_message_is_optional(self):
+        machine, _ = self.machine_and_technician()
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("portal-workflow", args=["service-progress", machine.pk])
+        response = browser.get(url)
+        self.assertFalse(response.context["form"].fields["message"].required)
+        for extra in ({}, {"message": ""}, {"message": "Inspection finished"}):
+            response = browser.post(url, {
+                "status": "inspection", "visibility": "customer", **extra,
+            })
+            self.assertEqual(response.status_code, 302)
+        self.assertEqual(list(machine.updates.order_by("pk").values_list("message", flat=True)),
+                         ["", "", "Inspection finished"])
+        self.client.force_authenticate(self.staff)
+        self.post(S + f"services/{machine.pk}/progress/",
+                  {"status": "scheduled", "visibility": "internal"}, 201)
+        self.post(S + f"services/{machine.pk}/progress/",
+                  {"status": "scheduled", "visibility": "internal", "message": ""}, 201)
+        self.post(S + f"services/{machine.pk}/progress/",
+                  {"status": "scheduled", "visibility": "internal", "message": "x" * 2501}, 400)
+        self.assertEqual(machine.updates.count(), 5)
+        machine.refresh_from_db()
+        self.assertEqual(machine.status, "scheduled")
+        self.assertEqual(machine.updates.first().message, "")
+        self.assertFalse(browser.get(reverse("admin:web_serviceupdate_add")).context[
+            "adminform"].form.fields["message"].required)
+
+    def test_admin_visit_review_action_fields(self):
+        machine, tech = self.machine_and_technician()
+        start = (timezone.now() + timedelta(days=4)).replace(
+            hour=10, minute=0, second=0, microsecond=0,
+        )
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=tech, purpose="maintenance",
+            scheduled_start=start, scheduled_end=start + timedelta(hours=1),
+        )
+        r = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                      {"date": str((start + timedelta(days=1)).date()), "reason": "Site closed"}, 201)
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("portal-workflow", args=["visit-review", r["id"]])
+        page = browser.get(url)
+        self.assertContains(page, "web/visit-review-fields.js")
+        for field in ("date", "start", "end", "notes"):
+            self.assertContains(page, f'data-visit-field="{field}"')
+        response = browser.post(url, {"action": "alternative"})
+        self.assertIn("date", response.context["form"].errors)
+        alt = start + timedelta(days=2)
+        response = browser.post(url, {"action": "alternative", "date": str(alt.date()),
+                                      "start": "invalid", "end": "invalid"})
+        self.assertEqual(response.status_code, 302)
+        request = m.RescheduleRequest.objects.get(pk=r["id"])
+        self.assertEqual(request.status, "alternative")
+        visit.refresh_from_db()
+        self.assertEqual(visit.scheduled_start, start)
+        response = browser.post(url, {"action": "confirm"})
+        self.assertIn("start", response.context["form"].errors)
+        self.assertIn("end", response.context["form"].errors)
+        times = {"action": "confirm", "start": alt.strftime("%Y-%m-%dT%H:%M:%S"),
+                 "end": (alt + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"),
+                 "date": "invalid"}
+        response = browser.post(url, times)
+        self.assertContains(response, "Customer acceptance of the alternative date is required.")
+        self.post(C + f"reschedules/{r['id']}/respond/", {"action": "accept_alternative"})
+        self.assertEqual(browser.post(url, times).status_code, 302)
+        visit.refresh_from_db()
+        self.assertEqual(visit.scheduled_start, alt)
+        request.refresh_from_db()
+        self.assertEqual(request.status, "accepted")
+        second = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                           {"date": str((alt + timedelta(days=1)).date()), "reason": "Closed"}, 201)
+        decline = reverse("portal-workflow", args=["visit-review", second["id"]])
+        self.assertEqual(browser.post(decline, {"action": "reject"}).status_code, 302)
+        self.assertEqual(m.RescheduleRequest.objects.get(pk=second["id"]).status, "rejected")
+        visit.refresh_from_db()
+        self.assertEqual(visit.scheduled_start, alt)
+
     def test_reschedule_keeps_original_until_staff_confirm(self):
         machine, tech = self.machine_and_technician()
         start = (timezone.now() + timedelta(days=4)).replace(

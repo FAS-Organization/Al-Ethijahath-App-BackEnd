@@ -128,7 +128,10 @@ def progress(request, pk):
         "on_hold",
     ]
     state = value(serializers.ChoiceField(choices=allowed), request.data, "status")
-    message = value(serializers.CharField(max_length=2500), request.data, "message")
+    message = value(
+        serializers.CharField(max_length=2500, allow_blank=True, default=""),
+        request.data, "message",
+    )
     visibility = value(
         serializers.ChoiceField(choices=["customer", "internal"]), request.data, "visibility"
     )

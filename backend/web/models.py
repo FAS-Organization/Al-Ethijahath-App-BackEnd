@@ -701,7 +701,7 @@ class ServiceUpdate(Record):
         JobEquipment, on_delete=models.PROTECT, related_name="updates"
     )
     status = models.CharField(max_length=24, choices=JobEquipment.Status)
-    message = models.TextField()
+    message = models.TextField(blank=True)
     visibility = models.CharField(
         max_length=12, choices=Visibility, default=Visibility.INTERNAL
     )

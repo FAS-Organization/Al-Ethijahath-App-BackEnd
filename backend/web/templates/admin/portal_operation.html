@@ -44,7 +44,17 @@
 {% else %}
     <form method="post" enctype="multipart/form-data">
         {% csrf_token %}
-        {{ form.as_p }}
+        {% if task == "visit-review" %}
+            {{ form.non_field_errors }}
+            {% for field in form %}
+                <div data-visit-field="{{ field.name }}">
+                    {{ field.errors }}
+                    <p>{{ field.label_tag }} {{ field }}{% if field.help_text %}<span class="helptext">{{ field.help_text }}</span>{% endif %}</p>
+                </div>
+            {% endfor %}
+        {% else %}
+            {{ form.as_p }}
+        {% endif %}
         <div class="submit-row"><input type="submit" class="default" value="{{ title }}"></div>
     </form>
 {% endif %}

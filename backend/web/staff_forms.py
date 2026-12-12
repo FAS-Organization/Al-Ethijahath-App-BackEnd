@@ -130,7 +130,7 @@ class RentalReview(forms.Form):
 
 class VisitReview(forms.Form):
     class Media:
-        js = ("web/appointment-overlap.js",)
+        js = ("web/appointment-overlap.js", "web/visit-review-fields.js")
 
     action = forms.ChoiceField(
         choices=[
@@ -145,6 +145,15 @@ class VisitReview(forms.Form):
     start = UTCDateTimeField(label="Confirmed start", required=False)
     end = UTCDateTimeField(label="Confirmed end", required=False)
     notes = forms.CharField(required=False, widget=forms.Textarea)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.is_bound:
+            action = self.data.get("action")
+            for name, relevant_action in (("date", "alternative"), ("start", "confirm"), ("end", "confirm")):
+                # Ignore irrelevant fields, including stale values posted without JavaScript.
+                self.fields[name].disabled = action != relevant_action
+                self.fields[name].required = action == relevant_action
 
 
 class Dispatch(forms.Form):
@@ -178,7 +187,7 @@ class Progress(forms.Form):
             )
         ]
     )
-    message = forms.CharField(widget=forms.Textarea)
+    message = forms.CharField(required=False, max_length=2500, widget=forms.Textarea)
     visibility = forms.ChoiceField(choices=m.Visibility.choices)
     estimated_completion = UTCDateTimeField(label="Estimated completion", required=False)
 
