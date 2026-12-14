@@ -31,7 +31,10 @@
             <td>
               <form method="post">{% csrf_token %}
                 <input type="hidden" name="note" value="{{ note.pk }}">
-                <button class="button" name="action" value="open">Open record</button>
+                {% if note.shortcut %}
+                  <button class="button" name="action" value="workflow">{{ note.shortcut.0 }}</button>
+                {% endif %}
+                <button class="button" name="action" value="open">{{ note.record_label }}</button>
                 {% if not note.read_at %}<button class="button" name="action" value="read">Mark as read</button>{% endif %}
               </form>
             </td>

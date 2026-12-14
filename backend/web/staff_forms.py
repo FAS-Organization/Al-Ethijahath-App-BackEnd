@@ -630,6 +630,8 @@ def workflow(request, task, pk):
             )
 
     initial = {"version": getattr(obj, "version", None)}
+    if task == "assign" and request.GET.get("purpose") in m.JobAssignment.Purpose.values:
+        initial["purpose"] = request.GET["purpose"]
     form = form_class(
         request.POST if request.method == "POST" else None,
         request.FILES if request.method == "POST" else None,

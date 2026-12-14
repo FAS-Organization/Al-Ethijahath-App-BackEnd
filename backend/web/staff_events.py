@@ -1,4 +1,5 @@
 """Personal inbox events. No customer delivery queue or historical backfill."""
+from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 
@@ -44,9 +45,15 @@ def send(actor, target, recipients, event, key, title, message):
 
 
 def regional(region, roles=OPERATIONS):
-    return (m.User.objects.filter(is_active=True, is_staff=True, is_superuser=False,
-                                  employee__region_id=region, groups__name__in=roles)
-            .exclude(groups__name="Technician").distinct())
+    if not region:
+        return m.User.objects.none()
+    return (
+        m.User.objects.filter(
+            Q(employee__region_id=region) | Q(employee__global_scope=True),
+            is_active=True, is_staff=True, is_superuser=False, groups__name__in=roles,
+        )
+        .exclude(groups__name="Technician").distinct()
+    )
 
 
 def technician(profile):

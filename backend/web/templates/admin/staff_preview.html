@@ -10,11 +10,11 @@
     {% for note in latest %}
       <form method="post" action="{% url 'staff-inbox' %}">{% csrf_token %}
         <input type="hidden" name="note" value="{{ note.pk }}">
-        <button name="action" value="open"{% if not note.read_at %} class="staff-new"{% endif %}>
+        <button name="action" value="{% if note.shortcut %}workflow{% else %}open{% endif %}"{% if not note.read_at %} class="staff-new"{% endif %}>
           {% if not note.read_at %}<span class="visually-hidden">Unread </span>{% endif %}
           <span class="staff-title">{{ note.title }}</span>
           <small>{{ note.message|truncatechars:110 }}</small>
-          <small>{{ note.created_at|timesince }} ago</small>
+          <small>{{ note.created_at|timesince }} ago · {% if note.shortcut %}{{ note.shortcut.0 }}{% else %}{{ note.record_label }}{% endif %}</small>
         </button>
       </form>
     {% empty %}<p>No notifications yet.</p>{% endfor %}

@@ -1534,6 +1534,130 @@ class PortalTests(APITestCase):
         self.browser.force_login(self.staff)
         self.assertContains(self.browser.get(self.preview), only.title)
 
+    def test_staff_shortcut_response_and_stale_click(self):
+        self.inbox_fixture()
+        note = self.staff_note(self.t1.user, "Pending dispatch")
+        for url in (self.inbox, self.preview):
+            self.assertContains(self.browser.get(url), "Respond to assignment")
+        post = {"note": note.pk, "action": "workflow"}
+        url = reverse("portal-workflow", args=["assignment-respond", self.assignment.pk])
+        self.browser.force_login(self.t2.user)
+        self.assertEqual(self.browser.post(self.inbox, post).status_code, 404)
+        self.browser.force_login(self.t1.user)
+        self.assertRedirects(self.browser.post(self.inbox, post), url)
+        note.refresh_from_db()
+        self.assertIsNotNone(note.read_at)
+        self.assignment.refresh_from_db()
+        self.assertEqual(self.assignment.status, "pending")
+        self.assertEqual(self.browser.post(url, {"status": "accepted"}).status_code, 302)
+        self.assertNotContains(self.browser.get(self.preview), "Respond to assignment")
+        self.assertRedirects(self.browser.post(self.inbox, post),
+                             reverse("admin:web_jobassignment_change", args=[self.assignment.pk]))
+
+    def test_staff_shortcut_decline_and_replacement(self):
+        self.inbox_fixture()
+        self.client.force_authenticate(self.t1.user)
+        self.post(S + f"assignments/{self.assignment.pk}/respond/",
+                  {"status": "declined", "reason": "Unavailable"})
+        self.browser.force_login(self.manager.user)
+        note = self.manager.user.notifications.get(event_type="assignment_response")
+        post = {"note": note.pk, "action": "workflow"}
+        machine = self.assignment.job_equipment
+        self.assertContains(self.browser.get(self.inbox), "Reassign technician")
+        url = reverse("portal-workflow", args=["assign", machine.pk]) + "?purpose=inspection"
+        self.assertRedirects(self.browser.post(self.inbox, post), url)
+        self.client.force_authenticate(self.manager.user)
+        self.post(S + f"services/{machine.pk}/assign/",
+                  {"technician_id": self.t2.pk, "purpose": "inspection"}, 201)
+        self.assertNotContains(self.browser.get(self.inbox), "Reassign technician")
+        self.assertRedirects(self.browser.post(self.inbox, post),
+                             reverse("admin:web_jobassignment_change", args=[self.assignment.pk]))
+
+    def test_staff_shortcut_quote_permission_and_purpose(self):
+        from web.staff_events import workflow_event
+
+        self.inbox_fixture()
+        quote = self.quote(self.report())
+        quote.status, quote.decided_at = "approved", timezone.now()
+        quote.save()
+        workflow_event(self.owner, "quotation.approved", quote)
+        for profile in (self.sales, self.manager):
+            self.browser.force_login(profile.user)
+            note = profile.user.notifications.get(event_type="quotation_decision")
+            page = self.browser.get(self.inbox)
+            result = self.browser.post(self.inbox, {"note": note.pk, "action": "workflow"})
+            if profile == self.sales:
+                self.assertNotContains(page, "Assign repair technician")
+                self.assertRedirects(result, reverse("admin:web_quotation_change", args=[quote.pk]))
+            else:
+                self.assertContains(page, "Assign repair technician")
+                url = reverse("portal-workflow", args=["assign", quote.job_equipment_id])
+                self.assertRedirects(result, url + "?purpose=repair")
+                self.assertEqual(self.browser.get(result.url).context["form"]["purpose"].value(), "repair")
+
+    def test_staff_shortcut_review_records(self):
+        self.inbox_fixture()
+        self.browser.force_login(self.manager.user)
+        m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=2)
+        rental = self.post(C + "rentals/", {"items": [{"id": "drill", "quantity": 1}]}, 201)
+        start = timezone.now() + timedelta(days=4)
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=self.assignment.job_equipment, purpose="inspection",
+            scheduled_start=start, scheduled_end=start + timedelta(hours=1),
+        )
+        request = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                            {"date": str((start + timedelta(days=2)).date()), "reason": "Closed"}, 201)
+        for event, task, pk in (("rental_requested", "rental-review", rental["order_id"]),
+                                ("visit_request", "visit-review", request["id"])):
+            note = self.manager.user.notifications.get(event_type=event)
+            self.assertRedirects(self.browser.post(self.inbox, {"note": note.pk, "action": "workflow"}),
+                                 reverse("portal-workflow", args=[task, pk]))
+        self.post(C + f"reschedules/{request['id']}/respond/", {"action": "withdraw"})
+        self.assertNotContains(self.browser.get(self.inbox), "Review request")
+
+    def test_staff_global_delivery_and_scope_change(self):
+        self.inbox_fixture()
+        for profile in (self.manager, self.sales):
+            profile.region, profile.global_scope = None, True
+            profile.save()
+        self.remote.user.groups.add(Group.objects.get(name="Admin"))
+        from web.staff_events import workflow_event
+
+        workflow_event(self.owner, "customer.registered", self.co)
+        workflow_event(self.other, "customer.registered", self.co2)
+        rows = self.staff_recipients("customer_registered", self.manager, self.manager,
+                                     self.sales, self.sales, self.peer, self.remote)
+        self.browser.force_login(self.manager.user)
+        page = self.browser.get(self.inbox)
+        self.assertContains(page, self.co.name)
+        self.assertContains(page, self.co2.name)
+        note = rows.get(recipient=self.manager.user, destination_path=reverse(
+            "admin:web_customercompany_change", args=[self.co2.pk]))
+        post = {"action": "open", "note": note.pk}
+        self.assertRedirects(self.browser.post(self.inbox, post), note.destination_path)
+        self.manager.region, self.manager.global_scope = self.r, False
+        self.manager.save()
+        self.assertNotContains(self.browser.get(self.preview), self.co2.name)
+        self.assertEqual(self.browser.post(self.inbox, post).status_code, 404)
+
+    def test_staff_global_roles_and_private_assignment(self):
+        self.inbox_fixture()
+        for profile in (self.peer, self.remote, self.sales):
+            profile.region, profile.global_scope = None, True
+            profile.save()
+        self.remote.user.groups.set([Group.objects.get(name="Admin")])
+        self.post(C + "service-requests/", {"site_id": self.site.pk, "equipment_ids": [self.e.pk],
+                                           "description": "QA global service request"}, 201)
+        self.staff_recipients("service_requested", self.manager, self.peer, self.remote)
+        self.browser.force_login(self.peer.user)
+        self.assertContains(self.browser.get(self.preview), "New service request")
+        self.client.force_authenticate(self.t1.user)
+        self.post(S + f"assignments/{self.assignment.pk}/respond/", {"status": "accepted"})
+        self.staff_recipients("assignment_response", self.manager)
+        self.assertNotContains(self.browser.get(self.inbox), "Assignment accepted")
+        self.peer.user.groups.set([Group.objects.get(name="Sales Executive")])
+        self.assertNotContains(self.browser.get(self.inbox), "New service request")
+
     def staff_note(self, user, title, **extra):
         return m.Notification.objects.create(
             recipient=user, title=title, event_type="assignment", message="Inspect the crane",

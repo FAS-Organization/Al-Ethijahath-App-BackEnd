@@ -12,6 +12,7 @@ from django.urls import resolve, reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods
 
+from . import models as m
 from .models import Notification
 from .portal_admin import scoped
 from .staff_events import EXTRA, LINKS, OPERATIONS, SALES, change_url
@@ -54,16 +55,24 @@ def personal(request):
     if not user.is_superuser:
         rows = rows.exclude(event_key__startswith="staff:v2:fallback:")
     groups = set(user.groups.values_list("name", flat=True))
-    region = getattr(getattr(user, "employee", None), "region_id", None)
+    employee = getattr(user, "employee", None)
     visible = ~Q(event_key__startswith="staff:v2:team:")
-    if region and "Technician" not in groups:
-        prefix = f"staff:v2:team:{region}:"
+    if employee and "Technician" not in groups:
+        audiences = []
         if groups.intersection(OPERATIONS):
-            visible |= Q(event_key__startswith=prefix + "ops:")
+            audiences.append("ops")
         if groups.intersection(SALES):
-            visible |= Q(event_key__startswith=prefix + "sales:")
-        if groups.intersection(OPERATIONS + SALES):
-            visible |= Q(event_key__startswith=prefix + "both:")
+            audiences.append("sales")
+        if audiences:
+            audiences.append("both")
+            # Keep the original role restriction even for global employees.
+            if employee.global_scope:
+                pattern = r"^staff:v2:team:[0-9]+:(" + "|".join(audiences) + "):"
+                visible |= Q(event_key__regex=pattern)
+            elif employee.region_id:
+                for audience in audiences:
+                    prefix = f"staff:v2:team:{employee.region_id}:{audience}:"
+                    visible |= Q(event_key__startswith=prefix)
     rows = rows.filter(visible)
     # Check every linked record, including after a role or region change.
     linked = Q()
@@ -88,9 +97,90 @@ def personal(request):
     return rows.filter(linked)
 
 
+RECORD_LABELS = {
+    m.JobAssignment: "View assignment", m.ServiceAppointment: "View appointment",
+    m.JobEquipment: "View service", m.ServiceJob: "View service request",
+    m.Quotation: "View quotation", m.Invoice: "View invoice",
+    m.CustomerCompany: "View customer", m.InspectionReport: "View inspection",
+    m.JobCompletionCard: "View completion card", m.RescheduleRequest: "View request",
+    m.RentalOrder: "View rental order", m.EmailApprovalSubmission: "View signed return",
+}
+
+
+def shortcut(request, note, obj):
+    """Resolve from current state on both render and POST. Never execute a decision."""
+    from .staff_forms import task_available
+
+    user = request.user
+    event = note.event_type
+    task = purpose = None
+    if isinstance(obj, m.JobAssignment):
+        if event == "assignment":
+            task, label = "assignment-respond", "Respond to assignment"
+        elif (event == "assignment_response" and obj.status == "declined"
+              and obj.assigned_by_id == user.pk and not hasattr(obj, "replacement_assignment")):
+            task, label, purpose = "assign", "Reassign technician", obj.purpose
+            obj = obj.job_equipment
+    elif isinstance(obj, m.Quotation) and event == "quotation_decision" and obj.status == "approved":
+        task, label, purpose = "assign", "Assign repair technician", "repair"
+        obj = obj.job_equipment
+    elif isinstance(obj, m.RentalOrder) and event == "rental_requested":
+        task, label = "rental-review", "Review rental order"
+    elif isinstance(obj, m.RescheduleRequest) and event == "visit_request":
+        if obj.appointment.status in ("planned", "confirmed"):
+            task = "visit-review"
+            label = "Confirm appointment" if obj.alternative_accepted_at else "Review request"
+    elif isinstance(obj, m.EmailApprovalSubmission) and event == "signed_return":
+        task, label = "report-return", "Verify signed return"
+    if not task or not task_available(user, task, obj):
+        return None
+    if task == "assign":
+        if (not scoped(m.JobEquipment.objects.all(), user).filter(pk=obj.pk).exists()
+                or obj.assignments.filter(purpose=purpose, status__in=("pending", "accepted")).exists()):
+            return None
+    query = {"purpose": purpose} if purpose else None
+    return label, reverse("portal-workflow", args=[task, obj.pk], query=query)
+
+
+def prepare(request, rows):
+    # Batch-load only the visible page. personal() has already scoped every link.
+    notes = list(rows.select_related("assignment__technician", "assignment__replacement_assignment",
+                                     "assignment__job_equipment__job", "quotation__job_equipment__job"))
+    pending = {}
+    for note in notes:
+        field = next((f for f in LINKS if getattr(note, f + "_id")), None)
+        if field:
+            note.record = getattr(note, field)
+            continue
+        match = resolve(note.destination_path)
+        for model in EXTRA:
+            if match.view_name == f"admin:web_{model._meta.model_name}_change":
+                pk = int(match.kwargs["object_id"])
+                pending.setdefault(model, {}).setdefault(pk, []).append(note)
+                break
+    for model, group in pending.items():
+        records = model.objects.all()
+        if model is m.RescheduleRequest:
+            records = records.select_related("appointment")
+        elif model is m.CustomerCompany:
+            records = records.select_related("account_holder")
+        for pk, obj in records.in_bulk(group).items():
+            for note in group[pk]:
+                note.record = obj
+    for note in notes:
+        obj = getattr(note, "record", None)
+        note.record_label = RECORD_LABELS.get(type(obj), "View record")
+        if (isinstance(obj, m.CustomerCompany) and obj.account_holder.account_status == "pending_approval"
+                and admin.site.get_model_admin(type(obj)).has_change_permission(request, obj)):
+            note.record_label = "Review registration"
+        if obj is not None:
+            note.shortcut = shortcut(request, note, obj)
+    return notes
+
+
 def summary(request):
     rows = personal(request)
-    return {"latest": rows[:5], "unread": rows.filter(read_at=None).count()}
+    return {"latest": prepare(request, rows[:5]), "unread": rows.filter(read_at=None).count()}
 
 
 @require_GET
@@ -115,12 +205,12 @@ def inbox(request):
         action = request.POST.get("action")
         if action == "all":
             rows.filter(read_at=None).update(read_at=timezone.now(), updated_at=timezone.now())
-        elif action in ("read", "open"):
+        elif action in ("read", "open", "workflow"):
             pk = request.POST.get("note", "")
             if not pk.isascii() or not pk.isdigit() or len(pk) > 18:
                 raise Http404
             note = get_object_or_404(rows, pk=pk)
-            if action == "open":
+            if action in ("open", "workflow"):
                 # Never redirect to arbitrary text stored in destination_path.
                 obj = target(request, note)
                 model_admin = admin.site.get_model_admin(type(obj))
@@ -128,8 +218,12 @@ def inbox(request):
                     raise Http404
                 url = reverse(f"admin:{obj._meta.app_label}_{obj._meta.model_name}_change",
                               args=[obj.pk])
+                if action == "workflow":
+                    current = shortcut(request, note, obj)
+                    if current:
+                        url = current[1]
             rows.filter(pk=pk, read_at=None).update(read_at=timezone.now(), updated_at=timezone.now())
-            if action == "open":
+            if action in ("open", "workflow"):
                 return redirect(url)
         else:
             raise Http404
@@ -148,7 +242,9 @@ def inbox(request):
             rows = rows.filter(event_type=data["event"])
         if data["period"]:
             rows = rows.filter(created_at__gte=timezone.now() - timedelta(days=int(data["period"])))
+    page = Paginator(rows, 25).get_page(request.GET.get("page"))
+    page.object_list = prepare(request, page.object_list)
     return render(request, "admin/staff_inbox.html", {
         **admin.site.each_context(request), "title": "My notifications", "filters": form,
-        "page": Paginator(rows, 25).get_page(request.GET.get("page")),
+        "page": page,
     })
