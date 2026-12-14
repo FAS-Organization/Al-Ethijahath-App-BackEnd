@@ -1,4 +1,4 @@
-from django.contrib import admin
+from django.contrib import admin, messages
 from django import forms
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
@@ -6,6 +6,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.db import transaction
+from django.urls import reverse
+from django.utils.html import format_html
 
 from .models import CustomerCompany, User
 
@@ -41,7 +43,39 @@ class CustomUserAdmin(SuperuserManagement, UTCDateTimeAdminMixin, UserAdmin):
         "account_status",
         "is_active",
         "is_staff",
+        "employee_setup",
     )
+    list_select_related = ("employee",)
+
+    @staticmethod
+    def needs_profile(user):
+        return (
+            user.is_active and user.is_staff and not user.is_superuser
+            and not hasattr(user, "employee")
+        )
+
+    @admin.display(description="Employee profile")
+    def employee_setup(self, obj):
+        if not obj.is_staff or obj.is_superuser or not obj.is_active:
+            return None
+        if not self.needs_profile(obj):
+            return "Created"
+        url = reverse("admin:web_employeeprofile_add", query={"user": obj.pk})
+        return format_html('<a href="{}">Create employee profile</a>', url)
+
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        user = form.instance
+        if self.needs_profile(user):
+            self.message_user(
+                request,
+                format_html(
+                    "Next step for {}: {} to set up regional access and notifications.",
+                    user.email, self.employee_setup(user),
+                ),
+                level=messages.WARNING,
+            )
+
     list_filter = ("account_status", "is_active", "is_staff")
 
     fieldsets = (

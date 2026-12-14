@@ -295,8 +295,52 @@ class NotificationAdmin(ReadOnlyAdmin):
         return "Read" if obj.read_at else "Unread"
 
 
+class EmployeeUserSelect(forms.Select):
+    def create_option(self, name, value, label, selected, index, **kwargs):
+        option = super().create_option(name, value, label, selected, index, **kwargs)
+        user = getattr(value, "instance", None)
+        if user is None:
+            return option
+        profile = getattr(user, "employee", None)
+        if user.pk == self.current_user_id:
+            status = "Current profile"
+        elif profile:
+            status = f"Already linked to {profile.employee_id}"
+            option["attrs"]["disabled"] = True
+        else:
+            status = "No employee profile"
+        if not user.is_active:
+            status += " (inactive)"
+        option["label"] = f"{label} — {status}"
+        return option
+
+
+class EmployeeProfileForm(forms.ModelForm):
+    class Meta:
+        model = m.EmployeeProfile
+        fields = "__all__"
+        widgets = {"user": EmployeeUserSelect}
+        help_texts = {"user": "Staff without a profile appear first. Already linked users cannot be selected."}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        field = self.fields["user"]
+        getattr(field.widget, "widget", field.widget).current_user_id = self.instance.user_id
+        field.queryset = field.queryset.select_related("employee").filter(
+            Q(is_staff=True) | Q(employee__isnull=False) | Q(pk=self.instance.user_id)
+        ).order_by(
+            Case(When(employee__isnull=True, then=0), default=1), "-is_active", "email"
+        )
+
+    def clean_user(self):
+        user = self.cleaned_data["user"]
+        if user.pk != self.instance.user_id and hasattr(user, "employee"):
+            raise forms.ValidationError("This user already has an employee profile.")
+        return user
+
+
 class EmployeeAdmin(SuperuserManagement, ScopedAdmin):
-    pass
+    form = EmployeeProfileForm
 
 
 class WorkflowAdmin(ScopedAdmin):
