@@ -1341,6 +1341,115 @@ class PortalTests(APITestCase):
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.get(C + "billing/ledger/").data["invoices"], [])
 
+    def inbox_fixture(self):
+        call_command("configure_portal_roles", stdout=StringIO())
+        def employee(name, role, region):
+            user = m.User.objects.create_user(
+                name + "@example.com", is_staff=True, is_active=True, account_status="active",
+            )
+            user.groups.add(Group.objects.get(name=role))
+            return m.EmployeeProfile.objects.create(user=user, employee_id=name, region=region)
+
+        self.t1 = employee("first", "Technician", self.r)
+        self.t2 = employee("second", "Technician", self.r)
+        self.manager = employee("dispatcher", "Manager", self.r)
+        self.peer = employee("peer", "Manager", self.r)
+        self.remote = employee("remote", "Manager", self.j)
+        self.sales = employee("sales", "Sales Executive", self.r)
+        machine = m.JobEquipment.objects.create(job=self.job(), equipment=self.e, suffix="A")
+        self.assignment = m.JobAssignment.objects.create(
+            job_equipment=machine, purpose="inspection", assigned_by=self.manager.user,
+            technician=self.t1,
+        )
+        self.inbox = reverse("staff-inbox")
+        self.preview = reverse("staff-inbox-preview")
+        self.browser = Client()
+        self.browser.force_login(self.t1.user)
+
+    def staff_note(self, user, title, **extra):
+        return m.Notification.objects.create(
+            recipient=user, title=title, event_type="assignment", message="Inspect the crane",
+            assignment=self.assignment, event_key="staff:" + title, **extra,
+        )
+
+    def test_staff_inbox_ownership_and_scope(self):
+        self.inbox_fixture()
+        own = self.staff_note(self.t1.user, "Private dispatch", destination_path="https://example.org/")
+        for profile in (self.t2, self.peer, self.remote, self.sales):
+            wrong = self.staff_note(profile.user, "Wrong recipient")
+            self.browser.force_login(profile.user)
+            for url in (self.inbox, self.preview, reverse("admin:index")):
+                response = self.browser.get(url)
+                self.assertNotContains(response, own.title)
+                self.assertNotContains(response, wrong.title)
+            for note in (own, wrong):
+                for action in ("open", "read"):
+                    self.assertEqual(self.browser.post(self.inbox, {
+                        "action": action, "note": note.pk,
+                    }).status_code, 404)
+            self.browser.post(self.inbox, {"action": "all"})
+            wrong.refresh_from_db()
+            self.assertIsNone(wrong.read_at)
+        own.refresh_from_db()
+        self.assertIsNone(own.read_at)
+        self.browser.force_login(self.t1.user)
+        self.assertContains(self.browser.get(reverse("admin:index")), "Private dispatch")
+        self.assertContains(self.browser.get(self.preview), "1 unread")
+        self.assertRedirects(self.browser.post(self.inbox, {"action": "open", "note": own.pk}),
+                             reverse("admin:web_jobassignment_change", args=[self.assignment.pk]))
+        self.assertContains(self.browser.get(self.preview), "0 unread")
+        self.t1.region = self.j
+        self.t1.save()
+        self.assertNotContains(self.browser.get(self.inbox), own.title)
+        self.browser.force_login(self.manager.user)
+        reply = self.staff_note(self.manager.user, "Assignment response")
+        self.assertContains(self.browser.get(self.inbox), reply.title)
+        self.manager.user.groups.clear()
+        self.assertNotContains(self.browser.get(self.inbox), reply.title)
+
+    def test_staff_inbox_filters_latest_and_read(self):
+        self.inbox_fixture()
+        notes = [self.staff_note(self.t1.user, f"Dispatch {i:02}") for i in range(27)]
+        m.Notification.objects.filter(pk=notes[0].pk).update(created_at=timezone.now()-timedelta(days=8))
+        other = self.staff_note(self.manager.user, "Manager only")
+        menu = self.browser.get(self.preview)
+        self.assertContains(menu, "27 unread")
+        self.assertContains(menu, "Dispatch 26")
+        self.assertNotContains(menu, "Dispatch 21")
+        self.assertNotContains(menu, other.title)
+        self.assertContains(self.browser.get(self.inbox, {"page": 2}), notes[0].title)
+        self.assertEqual(self.browser.get(self.inbox, {"period": 7, "event": "assignment"})
+                         .context["page"].paginator.count, 26)
+        self.browser.post(self.inbox, {"note": notes[-1].pk, "action": "read"})
+        # The header always previews the latest five, independent of inbox filters.
+        read = self.browser.get(self.inbox, {"state": "read"}).context["page"]
+        unread = self.browser.get(self.inbox, {"state": "unread"}).context["page"]
+        self.assertEqual(list(read), [notes[-1]])
+        self.assertEqual(unread.paginator.count, 26)
+        self.assertNotIn(notes[-1], unread)
+        self.browser.post(self.inbox, {"action": "all"})
+        self.assertContains(self.browser.get(self.preview), "0 unread")
+        other.refresh_from_db()
+        self.assertIsNone(other.read_at)
+
+    def test_staff_inbox_separation_and_csrf(self):
+        self.inbox_fixture()
+        self.assertEqual(Client().get(self.preview).status_code, 302)
+        browser = Client(enforce_csrf_checks=True)
+        browser.force_login(self.t1.user)
+        self.assertEqual(browser.post(self.inbox, {"action": "all"}).status_code, 403)
+        browser.force_login(self.owner)
+        self.assertEqual(browser.get(self.inbox).status_code, 302)
+        note = self.staff_note(self.owner, "Staff only")
+        self.assertEqual(self.client.get(C + "notifications/").data["notifications"], [])
+        self.post(C + "notifications/read/", {"read": True})
+        note.refresh_from_db()
+        self.assertIsNone(note.read_at)
+        self.staff_note(self.t1.user, "Only technician")
+        self.browser.force_login(self.staff)
+        self.assertNotContains(self.browser.get(self.inbox), "Only technician")
+        self.assertContains(self.browser.get(reverse("admin:web_notification_changelist")), "Only technician")
+
     def test_rental_decision_notifications(self):
         m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=5)
         for status, outcome in (("confirmed", "confirmed"), ("rejected", "declined")):

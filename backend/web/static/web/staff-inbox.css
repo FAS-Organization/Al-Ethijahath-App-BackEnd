@@ -1,0 +1,26 @@
+#header:has(#staff-bell) { overflow: visible; }
+#staff-bell { display: inline-block; position: relative; vertical-align: middle; margin-inline-end: 1em; }
+#staff-bell summary { display: flex; align-items: center; gap: .35rem; cursor: pointer; }
+#staff-bell summary span { background: var(--body-bg); color: var(--body-fg); border-radius: 1rem; padding: .15rem .45rem; }
+#staff-bell .staff-panel {
+    position: absolute; z-index: 1100; right: 0; top: calc(100% + .6rem);
+    width: min(22rem, 90vw); max-height: 70vh; overflow: auto;
+    background: var(--body-bg); color: var(--body-fg); text-transform: none;
+    text-align: start; letter-spacing: normal; font-size: .875rem;
+    padding: 1rem; box-sizing: border-box; box-shadow: 0 5px 22px #0004;
+    border: 1px solid var(--hairline-color); border-radius: .5rem;
+}
+#staff-bell .staff-panel a { color: var(--link-fg); display: block; padding: .7rem 0; }
+#staff-bell button {
+    display: block; width: 100%; cursor: pointer; font: inherit; color: var(--body-fg);
+    background: transparent; padding: .7rem 0; text-align: start; overflow-wrap: anywhere;
+    border: 0; border-bottom: 1px solid var(--hairline-color);
+}
+#staff-bell button:hover { background: var(--darkened-bg); }
+#staff-bell small { display: block; margin-top: .25rem; color: var(--body-quiet-color); }
+#staff-inbox { max-width: 54rem; }
+#staff-inbox form { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }
+#staff-inbox article { padding-block: 1rem; border-top: 1px solid var(--hairline-color); overflow-wrap: anywhere; }
+@media (max-width: 1024px) {
+    #staff-bell .staff-panel { position: fixed; top: 6rem; right: 5vw; }
+}

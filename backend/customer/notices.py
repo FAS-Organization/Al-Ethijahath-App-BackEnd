@@ -51,7 +51,7 @@ def notify(c, event, key, title, message, destination, **related):
 
 def notices_for(c):
     result = []
-    for n in c.account_holder.notifications.select_related(
+    for n in c.account_holder.notifications.exclude(event_key__startswith="staff:").select_related(
         "invoice__job__site",
         "quotation__job_equipment__job__site",
         "appointment__job_equipment__job__site",
@@ -102,7 +102,7 @@ def notifications(request, pk=None):
     c = request.user.customer_company
     if request.method == "POST":
         read = serializers.BooleanField().run_validation(request.data.get("read", True))
-        rows = request.user.notifications
+        rows = request.user.notifications.exclude(event_key__startswith="staff:")
         if pk:
             n = get_object_or_404(rows, pk=pk)
             if bool(n.read_at) != read:
