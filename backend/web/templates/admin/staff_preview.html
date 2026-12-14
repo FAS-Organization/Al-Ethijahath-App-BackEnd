@@ -6,20 +6,25 @@
 </summary>
 <div class="staff-panel">
   <strong>My notifications</strong>
-  {% for note in latest %}
-    <form method="post" action="{% url 'staff-inbox' %}">{% csrf_token %}
-      <input type="hidden" name="note" value="{{ note.pk }}">
-      <button name="action" value="open">
-        {% if not note.read_at %}<b>Unread · </b>{% endif %}{{ note.title }}
-        <small>{{ note.message|truncatechars:110 }}</small>
-        <small>{{ note.created_at|timesince }} ago</small>
-      </button>
-    </form>
-  {% empty %}<p>No notifications yet.</p>{% endfor %}
-  <a href="{% url 'staff-inbox' %}">View all notifications</a>
-  {% if unread %}
-    <form method="post" action="{% url 'staff-inbox' %}">{% csrf_token %}
-      <button name="action" value="all">Mark all as read</button>
-    </form>
-  {% endif %}
+  <div class="staff-latest">
+    {% for note in latest %}
+      <form method="post" action="{% url 'staff-inbox' %}">{% csrf_token %}
+        <input type="hidden" name="note" value="{{ note.pk }}">
+        <button name="action" value="open"{% if not note.read_at %} class="staff-new"{% endif %}>
+          {% if not note.read_at %}<span class="visually-hidden">Unread </span>{% endif %}
+          <span class="staff-title">{{ note.title }}</span>
+          <small>{{ note.message|truncatechars:110 }}</small>
+          <small>{{ note.created_at|timesince }} ago</small>
+        </button>
+      </form>
+    {% empty %}<p>No notifications yet.</p>{% endfor %}
+  </div>
+  <div class="staff-footer">
+    <a href="{% url 'staff-inbox' %}">View all notifications</a>
+    {% if unread %}
+      <form method="post" action="{% url 'staff-inbox' %}">{% csrf_token %}
+        <button name="action" value="all" title="Includes all pages and filters">Mark all as read</button>
+      </form>
+    {% endif %}
+  </div>
 </div>

@@ -4,23 +4,71 @@
 #staff-bell summary span { background: var(--body-bg); color: var(--body-fg); border-radius: 1rem; padding: .15rem .45rem; }
 #staff-bell .staff-panel {
     position: absolute; z-index: 1100; right: 0; top: calc(100% + .6rem);
-    width: min(22rem, 90vw); max-height: 70vh; overflow: auto;
+    display: flex; flex-direction: column; box-sizing: border-box;
+    width: min(23rem, 92vw); max-height: min(75vh, 35rem);
     background: var(--body-bg); color: var(--body-fg); text-transform: none;
-    text-align: start; letter-spacing: normal; font-size: .875rem;
-    padding: 1rem; box-sizing: border-box; box-shadow: 0 5px 22px #0004;
+    text-align: start; letter-spacing: normal; font-size: .875rem; line-height: 1.4;
     border: 1px solid var(--hairline-color); border-radius: .5rem;
+    box-shadow: 0 5px 22px #0004; overflow: hidden;
 }
-#staff-bell .staff-panel a { color: var(--link-fg); display: block; padding: .7rem 0; }
+#staff-bell:not([open]) .staff-panel { display: none; }
+#staff-bell .staff-panel > strong { padding: .8rem 1rem; }
+#staff-bell .staff-latest {
+    min-height: 0; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain;
+    border-block: 1px solid var(--hairline-color);
+}
+#staff-bell .staff-latest p { padding-inline: 1rem; }
+#staff-bell .staff-latest form + form { border-top: 1px solid var(--hairline-color); }
 #staff-bell button {
-    display: block; width: 100%; cursor: pointer; font: inherit; color: var(--body-fg);
-    background: transparent; padding: .7rem 0; text-align: start; overflow-wrap: anywhere;
-    border: 0; border-bottom: 1px solid var(--hairline-color);
+    cursor: pointer; font: inherit; text-align: start; overflow-wrap: anywhere;
+    color: var(--body-fg); background: transparent; border: 0;
 }
-#staff-bell button:hover { background: var(--darkened-bg); }
-#staff-bell small { display: block; margin-top: .25rem; color: var(--body-quiet-color); }
-#staff-inbox { max-width: 54rem; }
-#staff-inbox form { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }
-#staff-inbox article { padding-block: 1rem; border-top: 1px solid var(--hairline-color); overflow-wrap: anywhere; }
+#staff-bell .staff-latest button {
+    display: block; position: relative; width: 100%; padding: .65rem 1rem .65rem 1.6rem;
+}
+#staff-bell .staff-latest button:is(:hover, :focus-visible) { background: var(--darkened-bg); }
+#staff-bell small { display: block; margin-top: .15rem; color: var(--body-quiet-color); }
+#staff-bell .staff-footer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: .25rem .6rem; padding: .45rem 1rem; font-size: .8125rem;
+}
+#staff-bell .staff-footer :is(a, button) { padding: .45rem 0; color: var(--link-fg); border: 0; }
+#staff-bell .staff-footer :is(a, button):hover { text-decoration: underline; }
+#staff-bell .staff-new .staff-title, #staff-inbox .staff-new :is(.staff-state, .staff-copy span) {
+    font-weight: 700;
+}
+#staff-bell .staff-new::before, #staff-inbox .staff-new .staff-state::before {
+    content: ""; display: inline-block; width: .5rem; height: .5rem;
+    border-radius: 50%; background: var(--link-fg); margin-inline-end: .4rem;
+}
+#staff-bell .staff-new::before { position: absolute; left: .65rem; top: 1rem; }
+#staff-inbox { max-width: 75rem; }
+#staff-inbox :is(form, .staff-tools, nav) {
+    display: flex; gap: .5rem; align-items: center; flex-wrap: wrap;
+}
+#staff-inbox .staff-tools { justify-content: space-between; margin-bottom: 1rem; }
+#staff-inbox .button { padding: .4rem .7rem; min-height: 2rem; white-space: nowrap; }
+#staff-inbox .button[value="read"] {
+    background: var(--body-bg); color: var(--link-fg); border: 1px solid var(--border-color);
+}
+#staff-inbox .button[value="read"]:hover { background: var(--darkened-bg); }
+#staff-inbox table { width: 100%; }
+#staff-inbox :is(td, th) { padding: .65rem .75rem; vertical-align: middle; text-align: start; }
+#staff-inbox .staff-state, #staff-inbox time { white-space: nowrap; }
+#staff-inbox .staff-copy { width: 55%; overflow-wrap: anywhere; }
+#staff-inbox .staff-copy span { display: block; margin: .2rem 0; font-size: .9rem; }
+#staff-inbox :is(time, small) { color: var(--body-quiet-color); font-size: .78rem; }
+#staff-inbox nav { margin-top: 1rem; }
 @media (max-width: 1024px) {
-    #staff-bell .staff-panel { position: fixed; top: 6rem; right: 5vw; }
+    #staff-bell .staff-panel { position: fixed; top: min(6rem, 20vh); right: 4vw; }
+}
+@media (max-width: 767px) {
+    #staff-inbox :is(table, tbody, tr, td) { display: block; }
+    #staff-inbox thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    #staff-inbox tr { border-top: 1px solid var(--hairline-color); padding: .6rem 0; }
+    #staff-inbox td { border: 0; padding: .25rem .4rem; }
+    #staff-inbox .staff-copy { width: auto; }
+    #staff-inbox time br { display: none; }
+    #staff-inbox time { white-space: normal; }
+    #staff-inbox select { max-width: 100%; }
 }

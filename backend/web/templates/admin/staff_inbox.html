@@ -1,28 +1,51 @@
 {% extends "admin/base_site.html" %}
 {% block content %}
 <div id="staff-inbox">
-  <form method="get">
-    {{ filters.as_div }}
-    <button class="button">Filter</button>
-    <a href="{% url 'staff-inbox' %}">Reset</a>
-  </form>
-  <form method="post">{% csrf_token %}
-    <button class="button" name="action" value="all">Mark all as read (all pages and filters)</button>
-  </form>
-  {% for note in page %}
-    <article>
-      <small>{{ note.get_event_type_display }} · {{ note.created_at }} · {% if note.read_at %}Read{% else %}<strong>Unread</strong>{% endif %}</small>
-      <h2>{{ note.title }}</h2>
-      <p>{{ note.message|linebreaksbr }}</p>
-      <form method="post">{% csrf_token %}
-        <input type="hidden" name="note" value="{{ note.pk }}">
-        <button class="button" name="action" value="open">Open record</button>
-        {% if not note.read_at %}<button class="button" name="action" value="read">Mark as read</button>{% endif %}
-      </form>
-    </article>
-  {% empty %}<p>No notifications to show.</p>{% endfor %}
-  {% if page.has_previous %}<a href="{% querystring page=page.previous_page_number %}">Previous</a>{% endif %}
-  Page {{ page.number }} of {{ page.paginator.num_pages }}
-  {% if page.has_next %}<a href="{% querystring page=page.next_page_number %}">Next</a>{% endif %}
+  <div class="staff-tools">
+    <form method="get">
+      {{ filters.as_div }}
+      <button class="button">Filter</button>
+      <a href="{% url 'staff-inbox' %}">Reset</a>
+    </form>
+    <form method="post">{% csrf_token %}
+      <button class="button" name="action" value="all"
+              title="Includes all pages and filters"
+              aria-label="Mark all as read across all pages and filters">Mark all as read</button>
+    </form>
+  </div>
+  {% if page %}
+    <table aria-label="My notifications">
+      <thead>
+        <tr><th scope="col">Status</th><th scope="col">Notification</th><th scope="col">Date</th><th scope="col">Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for note in page %}
+          <tr{% if not note.read_at %} class="staff-new"{% endif %}>
+            <td class="staff-state">{% if note.read_at %}Read{% else %}Unread{% endif %}</td>
+            <td class="staff-copy">
+              <small>{{ note.get_event_type_display }}</small>
+              <span>{{ note.title }}</span>
+              {{ note.message|linebreaksbr }}
+            </td>
+            <td><time datetime="{{ note.created_at|date:'c' }}">{{ note.created_at|date:"j M Y" }} <br>{{ note.created_at|date:"H:i T" }}</time></td>
+            <td>
+              <form method="post">{% csrf_token %}
+                <input type="hidden" name="note" value="{{ note.pk }}">
+                <button class="button" name="action" value="open">Open record</button>
+                {% if not note.read_at %}<button class="button" name="action" value="read">Mark as read</button>{% endif %}
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}<p>No notifications to show.</p>{% endif %}
+  {% if page.has_other_pages %}
+    <nav aria-label="Notification pages">
+      {% if page.has_previous %}<a href="{% querystring page=page.previous_page_number %}">Previous</a>{% endif %}
+      Page {{ page.number }} of {{ page.paginator.num_pages }}
+      {% if page.has_next %}<a href="{% querystring page=page.next_page_number %}">Next</a>{% endif %}
+    </nav>
+  {% endif %}
 </div>
 {% endblock %}
