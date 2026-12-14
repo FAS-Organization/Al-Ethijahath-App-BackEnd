@@ -1595,6 +1595,74 @@ class PortalTests(APITestCase):
                 self.assertRedirects(result, url + "?purpose=repair")
                 self.assertEqual(self.browser.get(result.url).context["form"]["purpose"].value(), "repair")
 
+    def test_staff_latest_visit_shortcut(self):
+        self.inbox_fixture()
+        self.browser.force_login(self.manager.user)
+        start = (timezone.now() + timedelta(days=5)).replace(microsecond=0, hour=9)
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=self.assignment.job_equipment, purpose="inspection",
+            scheduled_start=start, scheduled_end=start + timedelta(hours=1),
+        )
+        data = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                         {"date": str((start + timedelta(days=1)).date()), "reason": "Closed"}, 201)
+        pk = data["id"]
+        url = reverse("portal-workflow", args=["visit-review", pk])
+        record = reverse("admin:web_reschedulerequest_change", args=[pk])
+        notes = self.manager.user.notifications.filter(event_type="visit_request")
+        original = notes.get()
+        self.assertContains(self.browser.get(self.preview), "Review request", count=1)
+        alt = start + timedelta(days=2)
+        self.assertEqual(self.browser.post(url, {
+            "action": "alternative", "date": str(alt.date()),
+        }).status_code, 302)
+        self.post(C + f"reschedules/{pk}/respond/", {"action": "accept_alternative"})
+        latest = notes.exclude(pk=original.pk).get()
+        # Equal timestamps use the same ID tie-breaker as inbox ordering.
+        notes.update(created_at=original.created_at)
+        self.assertContains(self.browser.get(self.preview), "Confirm appointment", count=1)
+        page = self.browser.get(self.inbox).context["page"]
+        actions = {n.pk: n.shortcut for n in page if n.event_type == "visit_request"}
+        self.assertEqual(actions, {latest.pk: ("Confirm appointment", url), original.pk: None})
+        self.assertContains(self.browser.get(self.preview), "View request", count=1)
+
+        def click(note):
+            return self.browser.post(self.inbox, {"action": "workflow", "note": note.pk})
+
+        self.assertRedirects(click(latest), url)
+        unread = self.browser.get(self.inbox, {"state": "unread"})
+        self.assertEqual(
+            [(n.pk, n.shortcut) for n in unread.context["page"] if n.event_type == "visit_request"],
+            [(original.pk, None)],
+        )
+        self.assertRedirects(click(original), record)
+        self.assertEqual(self.browser.post(url, {
+            "action": "confirm", "start": alt.strftime("%Y-%m-%dT%H:%M:%S"),
+            "end": (alt + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"),
+        }).status_code, 302)
+        self.assertEqual(notes.count(), 2)
+        self.assertNotContains(self.browser.get(self.inbox), "Confirm appointment")
+        self.assertRedirects(click(latest), record)
+
+    def test_staff_additional_event_recipients(self):
+        from web.staff_events import admin_saved, workflow_event
+
+        self.inbox_fixture()
+        machine = self.assignment.job_equipment
+        report = m.InspectionReport.objects.create(
+            job_equipment=machine, technician=self.t1, inspected_at=timezone.now(),
+            assignment=self.assignment, purpose="internal", finalized_at=timezone.now(),
+        )
+        workflow_event(self.t1.user, "inspection.finalized", report)
+        self.staff_recipients("internal_finalized", self.manager, self.peer)
+        purchase = m.InternalPurchaseReport.objects.create(
+            job_equipment=machine, technician=self.t1, inspection_report=report,
+            assignment=self.assignment, status="submitted", submitted_at=timezone.now(),
+        )
+        admin_saved(self.t1.user, purchase, False, [])
+        self.staff_recipients("purchase_submitted", self.manager, self.peer)
+        workflow_event(self.sales.user, "quotation.issued", self.quote(self.report()))
+        self.staff_recipients("quotation_sent", self.manager, self.peer)
+
     def test_staff_shortcut_review_records(self):
         self.inbox_fixture()
         self.browser.force_login(self.manager.user)
@@ -2261,6 +2329,9 @@ class PortalTests(APITestCase):
         )
 
     def test_signed_email_return_needs_technician_and_verified_sender(self):
+        from web.staff_events import admin_saved
+
+        self.inbox_fixture()
         report = self.report()
         self.client.force_authenticate(self.staff)
         self.post(
@@ -2283,6 +2354,14 @@ class PortalTests(APITestCase):
             signed_pdf=SimpleUploadedFile("signed.pdf", signed, "application/pdf"),
             email_evidence=SimpleUploadedFile("reply.eml", b"Email evidence"),
         )
+        admin_saved(self.staff, row, False, [])
+        note = self.staff_recipients("signed_return", self.sales).get()
+        self.browser.force_login(self.sales.user)
+        self.assertContains(self.browser.get(self.preview), "Verify signed return")
+        self.assertRedirects(
+            self.browser.post(self.inbox, {"action": "workflow", "note": note.pk}),
+            reverse("portal-workflow", args=["report-return", row.pk]),
+        )
         browser = Client()
         browser.force_login(self.staff)
         page = browser.get(reverse("portal-workflow", args=["report-return", row.pk]))
@@ -2294,6 +2373,7 @@ class PortalTests(APITestCase):
         row.sender_email = self.owner.email
         row.save()
         self.post(path, {})
+        self.assertNotContains(self.browser.get(self.inbox), "Verify signed return")
         result = self.post(S + f"documents/inspection/{report.pk}/publish/", {})
         self.assertEqual(result["sha256"], doc["sha256"])
         self.assertEqual(report.approvals.filter(email_submission=row).count(), 1)

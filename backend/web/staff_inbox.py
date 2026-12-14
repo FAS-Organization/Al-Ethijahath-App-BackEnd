@@ -4,7 +4,7 @@ from datetime import timedelta
 from django import forms
 from django.contrib import admin
 from django.core.paginator import Paginator
-from django.db.models import CharField, Q, Value
+from django.db.models import Case, CharField, Exists, OuterRef, Q, Value, When
 from django.db.models.functions import Cast, Concat
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -74,6 +74,17 @@ def personal(request):
                     prefix = f"staff:v2:team:{employee.region_id}:{audience}:"
                     visible |= Q(event_key__startswith=prefix)
     rows = rows.filter(visible)
+    # Compare against the recipient's visible history before inbox filters or
+    # pagination. Visit requests are linked by their canonical admin URL.
+    newer = rows.filter(
+        event_type="visit_request", destination_path=OuterRef("destination_path"),
+    ).filter(
+        Q(created_at__gt=OuterRef("created_at"))
+        | Q(created_at=OuterRef("created_at"), pk__gt=OuterRef("pk"))
+    )
+    rows = rows.annotate(has_newer_visit=Case(
+        When(event_type="visit_request", then=Exists(newer)), default=False,
+    ))
     # Check every linked record, including after a role or region change.
     linked = Q()
     for field in LINKS:
@@ -127,6 +138,8 @@ def shortcut(request, note, obj):
     elif isinstance(obj, m.RentalOrder) and event == "rental_requested":
         task, label = "rental-review", "Review rental order"
     elif isinstance(obj, m.RescheduleRequest) and event == "visit_request":
+        if note.has_newer_visit:
+            return None
         if obj.appointment.status in ("planned", "confirmed"):
             task = "visit-review"
             label = "Confirm appointment" if obj.alternative_accepted_at else "Review request"
