@@ -1736,6 +1736,9 @@ class Notification(Record):
         PAYMENT_RECORDED = "payment_recorded", "Payment recorded"
         CREDIT_ISSUED = "credit_issued", "Credit note issued"
         AMC_SUMMARY = "amc_summary", "AMC monthly summary"
+        RENTAL_DECISION = "rental_decision", "Rental decision"
+        APPOINTMENT_SCHEDULED = "appointment_scheduled", "Appointment scheduled"
+        SERVICE_PROGRESS = "service_progress", "Service progress"
         RESCHEDULE_DECISION = "reschedule_decision", "Reschedule decision"
 
     recipient = models.ForeignKey(

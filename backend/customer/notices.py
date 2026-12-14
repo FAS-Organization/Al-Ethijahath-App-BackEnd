@@ -15,7 +15,9 @@ def category(event):
         return "quotations"
     if event.startswith("report_") or event == "amc_summary":
         return "reports"
-    return "schedule" if event in ("upcoming_service", "reschedule_decision") else "services"
+    if event in ("upcoming_service", "reschedule_decision", "appointment_scheduled"):
+        return "schedule"
+    return "services"
 
 
 def can_email(c, event):

@@ -1,4 +1,7 @@
+from zoneinfo import ZoneInfo
+
 from django.db.models.signals import post_save
+from django.utils import timezone
 from django.dispatch import receiver
 
 from customer.notices import notify
@@ -10,6 +13,8 @@ from .models import (
     Payment,
     Quotation,
     RescheduleRequest,
+    ServiceAppointment,
+    ServiceUpdate,
 )
 
 
@@ -88,16 +93,75 @@ def completed(sender, instance, raw=False, **kwargs):
         )
 
 
+def visit_window(visit):
+    zone = ZoneInfo(visit.job_equipment.job.region.timezone)
+    start = timezone.localtime(visit.scheduled_start, zone)
+    end = timezone.localtime(visit.scheduled_end, zone)
+    finish = end.strftime("%I:%M %p" if end.date() == start.date() else "%d %B %Y at %I:%M %p")
+    return f"{start:%d %B %Y} from {start:%I:%M %p} to {finish} ({zone.key})"
+
+
+@receiver(post_save, sender=ServiceAppointment)
+def appointment_scheduled(sender, instance, created, raw=False, **kwargs):
+    if raw or not created or instance.status not in ("planned", "confirmed"):
+        return
+    machine = instance.job_equipment
+    if machine.job.is_historical_import or instance.scheduled_start <= timezone.now():
+        return
+    purpose = instance.get_purpose_display()
+    notify(
+        machine.job.company, "appointment_scheduled",
+        f"appointment:{instance.pk}:scheduled:{instance.schedule_version}",
+        f"{purpose} appointment scheduled",
+        f"Your {purpose.lower()} appointment for service {machine.reference} "
+        f"is scheduled for {visit_window(instance)}.",
+        "/maintenance", appointment=instance,
+    )
+
+
+@receiver(post_save, sender=ServiceUpdate)
+def progress_recorded(sender, instance, created, raw=False, **kwargs):
+    if raw or not created or instance.visibility != "customer":
+        return
+    machine = instance.job_equipment
+    message = f"Status: {instance.get_status_display()}"
+    if instance.message.strip():
+        message += f"\n{instance.message.strip()}"
+    notify(
+        machine.job.company, "service_progress", f"progress:{instance.pk}",
+        f"Service progress updated — {machine.reference}", message,
+        "/services", job_equipment=machine,
+    )
+
+
 @receiver(post_save, sender=RescheduleRequest)
 def rescheduled(sender, instance, raw=False, **kwargs):
     if not raw and instance.status in ("accepted", "alternative", "rejected"):
         v = instance.appointment
+        ref = v.job_equipment.reference
+        if instance.status == "alternative":
+            title = "Alternative visit date proposed"
+            date = instance.alternative_date
+            proposed = f"{date:%d %B %Y}" if date else "a new date"
+            message = (
+                f"We propose {proposed} as the new visit date for service {ref}. "
+                "Please review and respond."
+            )
+        elif instance.status == "accepted":
+            title = "Visit rescheduled"
+            message = f"Your appointment for service {ref} has been rescheduled to {visit_window(v)}."
+        else:
+            title = "Reschedule request declined"
+            message = (
+                f"Your reschedule request for service {ref} has been declined. "
+                "Your existing appointment remains unchanged."
+            )
         notify(
             v.job_equipment.job.company,
             "reschedule_decision",
             f"reschedule:{instance.pk}:{instance.status}:{instance.alternative_date}:{v.schedule_version}",
-            "Visit request updated",
-            f"Your date change for {v.job_equipment.reference} is {instance.get_status_display().lower()}.",
+            title,
+            message,
             "/maintenance",
             appointment=v,
         )
@@ -120,13 +184,15 @@ def report_published(sender, instance, raw=False, **kwargs):
     ):
         return
     approved = report.status == "approved"
+    kind = "Inspection report" if instance.inspection_report_id else "Job completion card"
+    state = "approved" if approved else "awaiting approval"
     machine = report.job_equipment
     notify(
         machine.job.company,
         "report_approved" if approved else "report_approval",
         f"{report._meta.model_name}:{report.pk}:{report.status}",
-        "Service report approved" if approved else "Inspection awaiting approval",
-        f"Service {machine.reference}, version {report.version}: {report.get_status_display()}.",
+        f"{kind} {state}",
+        f"The {kind.lower()} for service {machine.reference}, version {report.version}, is {state}.",
         "/documents",
         job_equipment=machine,
         document=instance,

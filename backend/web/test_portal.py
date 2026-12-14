@@ -1341,6 +1341,68 @@ class PortalTests(APITestCase):
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.get(C + "billing/ledger/").data["invoices"], [])
 
+    def test_rental_decision_notifications(self):
+        m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=5)
+        for status, outcome in (("confirmed", "confirmed"), ("rejected", "declined")):
+            self.client.force_authenticate(self.owner)
+            order = self.post(C + "rentals/", {"items": [{"id": "drill", "quantity": 1}]}, 201)
+            self.client.force_authenticate(self.staff)
+            self.post(S + f"rentals/{order['order_id']}/review/",
+                      {"status": status, "reason": "Unavailable" if status == "rejected" else ""})
+            note = self.owner.notifications.get(title=f"Rental order {outcome}")
+            self.assertEqual((note.event_type, note.destination_path), ("rental_decision", "/extras"))
+            self.assertIn(order["id"], note.message)
+            self.assertEqual("Unavailable" in note.message, status == "rejected")
+            self.assertEqual(note.deliveries.get().destination, self.owner.email)
+        self.assertFalse(self.other.notifications.exists())
+
+    def test_appointment_notifications_and_stale_email(self):
+        from web.management.commands.process_portal import send_notice
+
+        machine, _ = self.machine_and_technician()
+        start = (timezone.now() + timedelta(days=5)).replace(hour=20, minute=0, second=0)
+        def schedule(begin, status):
+            return m.ServiceAppointment.objects.create(
+                job_equipment=machine, purpose="repair", status=status,
+                scheduled_start=begin, scheduled_end=begin + timedelta(hours=2),
+            )
+
+        schedule(start - timedelta(days=10), "planned")
+        schedule(start, "cancelled")
+        self.assertFalse(self.owner.notifications.exists())
+        visit = schedule(start, "planned")
+        visit.save()
+        note = self.owner.notifications.get(event_type="appointment_scheduled")
+        self.assertEqual(note.title, "Repair appointment scheduled")
+        self.assertIn("11:00 PM", note.message)
+        self.assertIn((start + timedelta(days=1)).strftime("%d %B %Y at 01:00 AM"), note.message)
+        self.assertIn("Asia/Riyadh", note.message)
+        self.assertEqual(note.appointment, visit)
+        delivery = note.deliveries.get()
+        visit.schedule_version += 1
+        visit.save()
+        send_notice(delivery.pk)
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, "cancelled")
+        self.assertFalse(mail.outbox)
+        self.assertEqual(self.owner.notifications.count(), 1)
+
+    def test_progress_notification_visibility_and_preferences(self):
+        machine, _ = self.machine_and_technician()
+        m.ContactPreferences.objects.update_or_create(company=self.co, defaults={"visits": False})
+        self.client.force_authenticate(self.staff)
+        for visibility, message in (("internal", "Private"), ("customer", "PO got"), ("customer", "")):
+            self.post(S + f"services/{machine.pk}/progress/",
+                      {"status": "awaiting_parts", "visibility": visibility, "message": message}, 201)
+        machine.updates.first().save()
+        self.client.force_authenticate(self.owner)
+        notes = self.client.get(C + "notifications/").data["notifications"]
+        self.assertEqual([n["message"] for n in notes],
+                         ["Status: Awaiting parts", "Status: Awaiting parts\nPO got"])
+        self.assertTrue(all(n["reference"] == machine.reference for n in notes))
+        self.assertFalse(m.NotificationDelivery.objects.filter(notification__recipient=self.owner).exists())
+        self.assertFalse(self.other.notifications.exists())
+
     def test_regional_catalog_and_manual_rental(self):
         item = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=2)
         m.RentalItem.objects.create(region=self.r, name="Empty", code="empty", available=0)
@@ -1514,6 +1576,9 @@ class PortalTests(APITestCase):
             )
             equipment.refresh_from_db()
             job.refresh_from_db()
+            self.assertEqual(self.owner.notifications.get(
+                event_type="report_approved", job_equipment=equipment,
+            ).title, "Job completion card approved")
             self.assertEqual(equipment.status, "completed")
             self.assertEqual(job.status == "completed", expected_job_complete)
 
@@ -1547,6 +1612,9 @@ class PortalTests(APITestCase):
         self.assertEqual(
             self.post(S + f"documents/inspection/{report.pk}/publish/", {})["id"], document["id"]
         )
+        self.assertEqual(self.owner.notifications.get(
+            event_type="report_approved",
+        ).title, "Inspection report approved")
         url = C + f"files/pdf/{document['id']}/"
         self.client.force_authenticate(self.owner)
         response = self.client.get(url)
@@ -2303,6 +2371,15 @@ class PortalTests(APITestCase):
         self.assertEqual(m.RescheduleRequest.objects.get(pk=second["id"]).status, "rejected")
         visit.refresh_from_db()
         self.assertEqual(visit.scheduled_start, alt)
+
+        decisions = self.owner.notifications.filter(event_type="reschedule_decision").order_by("pk")
+        self.assertEqual([n.title for n in decisions], [
+            "Alternative visit date proposed", "Visit rescheduled", "Reschedule request declined",
+        ])
+        self.assertIn(alt.strftime("%d %B %Y"), decisions[0].message)
+        self.assertIn("01:00 PM to 02:00 PM", decisions[1].message)
+        self.assertIn("remains unchanged", decisions[2].message)
+        self.assertEqual(self.owner.notifications.filter(event_type="appointment_scheduled").count(), 1)
 
     def test_reschedule_keeps_original_until_staff_confirm(self):
         machine, tech = self.machine_and_technician()

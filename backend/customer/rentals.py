@@ -9,6 +9,7 @@ from rest_framework.response import Response
 
 from web.models import RentalItem, RentalOrder, RentalOrderLine
 from .ledger import staff_region
+from .notices import notify
 from .permissions import IsCustomer
 from .sharing import audit
 
@@ -98,6 +99,14 @@ def record_outcome(user, pk, status, reason):
     )
     order.save(update_fields=["status", "reviewed_by", "reviewed_at", "reason", "updated_at"])
     audit(user, "rental." + status, order)
+    outcome = "confirmed" if status == "confirmed" else "declined"
+    message = f"Your rental order RNT-{order.pk} has been {outcome}."
+    if status == "rejected":
+        message += f" Reason: {order.reason}"
+    notify(
+        order.company, "rental_decision", f"rental:{order.pk}:{status}",
+        f"Rental order {outcome}", message, "/extras",
+    )
     return order
 
 

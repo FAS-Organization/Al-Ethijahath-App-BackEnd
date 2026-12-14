@@ -32,7 +32,11 @@ def eligible(note):
         return note.quotation.status == "sent" and not note.quotation.is_expired
     if note.invoice_id and note.event_type == "payment_overdue":
         return note.invoice.is_overdue
-    if note.appointment_id and note.event_type == "upcoming_service":
+    if note.appointment_id and note.event_type in ("upcoming_service", "appointment_scheduled"):
+        if note.event_type == "appointment_scheduled" and not note.event_key.endswith(
+            f":{note.appointment.schedule_version}"
+        ):
+            return False
         return note.appointment.scheduled_start > timezone.now() and note.appointment.status in (
             "planned",
             "confirmed",
