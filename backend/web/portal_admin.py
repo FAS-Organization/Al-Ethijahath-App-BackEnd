@@ -248,6 +248,8 @@ class ScopedAdmin(UTCDateTimeAdminMixin, admin.ModelAdmin):
         if not change and hasattr(obj, "created_by_id"):
             obj.created_by = request.user
         super().save_model(request, obj, form, change)
+        from .staff_events import admin_saved
+        admin_saved(request.user, obj, change, form.changed_data)
 
 
 class ReadOnlyAdmin(ScopedAdmin):
@@ -279,6 +281,11 @@ class NotificationReadFilter(admin.SimpleListFilter):
 
 
 class NotificationAdmin(ReadOnlyAdmin):
+    def get_queryset(self, request):
+        # Keep the existing superuser audit view separate from personal inboxes.
+        rows = super().get_queryset(request)
+        return rows if request.user.is_superuser else rows.exclude(event_key__startswith="staff:")
+
     list_display = ("title", "recipient", "event_type", "read_status", "created_at")
     list_filter = (NotificationReadFilter, "event_type", "created_at")
     search_fields = ("title", "recipient__email")

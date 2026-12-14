@@ -1740,6 +1740,15 @@ class Notification(Record):
         APPOINTMENT_SCHEDULED = "appointment_scheduled", "Appointment scheduled"
         SERVICE_PROGRESS = "service_progress", "Service progress"
         RESCHEDULE_DECISION = "reschedule_decision", "Reschedule decision"
+        CUSTOMER_REGISTERED = "customer_registered", "Customer registration"
+        SERVICE_REQUESTED = "service_requested", "New service request"
+        RENTAL_REQUESTED = "rental_requested", "New rental order"
+        VISIT_REQUEST = "visit_request", "Visit change request"
+        VISIT_CHANGED = "visit_changed", "Appointment updated or cancelled"
+        REASSIGNED = "reassigned", "Assignment removed"
+        INTERNAL_FINALIZED = "internal_finalized", "Internal inspection finalized"
+        PURCHASE_SUBMITTED = "purchase_submitted", "Purchase report submitted"
+        SIGNED_RETURN = "signed_return", "Signed return awaiting verification"
 
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="notifications"

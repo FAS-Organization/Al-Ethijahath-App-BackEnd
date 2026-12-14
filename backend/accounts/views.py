@@ -169,6 +169,8 @@ def register_view(request):
                 contact_phone=phone,
                 created_by=user,
             )
+            from web.staff_events import workflow_event
+            workflow_event(user, "customer.registered", company)
     except IntegrityError:
         pass
     return ok

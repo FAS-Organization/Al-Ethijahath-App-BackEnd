@@ -4,18 +4,44 @@ from datetime import timedelta
 from django import forms
 from django.contrib import admin
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db.models import CharField, Q, Value
+from django.db.models.functions import Cast, Concat
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import resolve, reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods
 
 from .models import Notification
 from .portal_admin import scoped
+from .staff_events import EXTRA, LINKS, OPERATIONS, SALES, change_url
 
 
-LINKS = ("assignment", "appointment", "job_equipment", "invoice", "quotation", "document")
+def extra_links(request):
+    # Compare with canonical URLs constructed from currently accessible records.
+    # No arbitrary destination (even a same-site path) is ever followed.
+    allowed = Q(pk__in=[])
+    for model in EXTRA:
+        if admin.site.get_model_admin(model).has_view_permission(request):
+            prefix, suffix = change_url(model, "__pk__").rsplit("__pk__", 1)
+            paths = scoped(model.objects.all(), request.user).order_by().annotate(
+                inbox_url=Concat(Value(prefix), Cast("pk", CharField()), Value(suffix),
+                                 output_field=CharField())
+            ).values("inbox_url")
+            allowed |= Q(destination_path__in=paths)
+    return allowed
+
+
+def target(request, note):
+    for field in LINKS:
+        if getattr(note, field + "_id"):
+            return getattr(note, field)
+    match = resolve(note.destination_path)
+    for model in EXTRA:
+        if match.view_name == f"admin:web_{model._meta.model_name}_change":
+            return get_object_or_404(scoped(model.objects.all(), request.user),
+                                     pk=match.kwargs["object_id"])
+    raise Http404
 
 
 def personal(request):
@@ -25,6 +51,20 @@ def personal(request):
     rows = Notification.objects.filter(recipient=user, event_key__startswith="staff:")
     if not rows.exists():
         return rows.none()
+    if not user.is_superuser:
+        rows = rows.exclude(event_key__startswith="staff:v2:fallback:")
+    groups = set(user.groups.values_list("name", flat=True))
+    region = getattr(getattr(user, "employee", None), "region_id", None)
+    visible = ~Q(event_key__startswith="staff:v2:team:")
+    if region and "Technician" not in groups:
+        prefix = f"staff:v2:team:{region}:"
+        if groups.intersection(OPERATIONS):
+            visible |= Q(event_key__startswith=prefix + "ops:")
+        if groups.intersection(SALES):
+            visible |= Q(event_key__startswith=prefix + "sales:")
+        if groups.intersection(OPERATIONS + SALES):
+            visible |= Q(event_key__startswith=prefix + "both:")
+    rows = rows.filter(visible)
     # Check every linked record, including after a role or region change.
     linked = Q()
     for field in LINKS:
@@ -42,6 +82,9 @@ def personal(request):
         rows = rows.filter(
             Q(assignment=None) | Q(assignment__technician__user=user) | Q(assignment__assigned_by=user)
         )
+    extra = Q(event_key__startswith="staff:v2:") & ~linked
+    if rows.filter(extra).exists():
+        linked |= extra & extra_links(request)
     return rows.filter(linked)
 
 
@@ -79,7 +122,7 @@ def inbox(request):
             note = get_object_or_404(rows, pk=pk)
             if action == "open":
                 # Never redirect to arbitrary text stored in destination_path.
-                obj = next(getattr(note, f) for f in LINKS if getattr(note, f + "_id"))
+                obj = target(request, note)
                 model_admin = admin.site.get_model_admin(type(obj))
                 if not model_admin.has_view_permission(request, obj):
                     raise Http404

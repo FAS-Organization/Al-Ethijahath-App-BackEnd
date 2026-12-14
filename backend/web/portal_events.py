@@ -35,6 +35,8 @@ def issued(sender, instance, raw=False, **kwargs):
 @receiver(post_save, sender=CreditNote)
 def credited(sender, instance, raw=False, **kwargs):
     if not raw:
+        from .staff_events import workflow_event
+        workflow_event(instance.created_by, "credit.issued", instance)
         i = instance.invoice
         notify(
             i.company,

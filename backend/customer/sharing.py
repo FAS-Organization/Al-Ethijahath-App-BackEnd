@@ -35,6 +35,9 @@ def audit(actor, action, obj, **changes):
         changes=changes,
         source="api",
     )
+    # Keep workflow notices in the same transaction as the audited transition.
+    from web.staff_events import workflow_event
+    workflow_event(actor, action, obj)
 
 
 def value(field, data, key):

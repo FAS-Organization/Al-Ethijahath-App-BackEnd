@@ -1366,6 +1366,174 @@ class PortalTests(APITestCase):
         self.browser = Client()
         self.browser.force_login(self.t1.user)
 
+    def staff_recipients(self, event, *profiles):
+        rows = m.Notification.objects.filter(event_key__startswith="staff:v2:", event_type=event)
+        self.assertCountEqual(rows.values_list("recipient_id", flat=True),
+                              [p.user_id for p in profiles])
+        self.assertFalse(m.NotificationDelivery.objects.filter(notification__in=rows).exists())
+        return rows
+
+    def test_staff_events_private_dispatch_and_reassignment(self):
+        self.inbox_fixture()
+        machine = self.assignment.job_equipment
+        url = S + f"services/{machine.pk}/assign/"
+        data = {"technician_id": self.t2.pk, "purpose": "repair"}
+        self.client.force_authenticate(self.manager.user)
+        assigned = self.post(url, data, 201)
+        self.post(url, data)
+        self.staff_recipients("assignment", self.t2)
+        self.client.force_authenticate(self.t2.user)
+        self.post(S + f"assignments/{assigned['id']}/respond/", {"status": "accepted"})
+        self.staff_recipients("assignment_response", self.manager)
+        self.client.force_authenticate(self.peer.user)
+        other = self.post(url, {**data, "technician_id": self.t1.pk, "reason": "Shift change"}, 201)
+        self.staff_recipients("reassigned", self.t2)
+        self.staff_recipients("assignment", self.t2, self.t1)
+        self.client.force_authenticate(self.t1.user)
+        self.post(S + f"assignments/{other['id']}/respond/",
+                  {"status": "declined", "reason": "Already booked"})
+        replies = self.staff_recipients("assignment_response", self.manager, self.peer)
+        self.assertIn("Already booked", replies.get(recipient=self.peer.user).message)
+        self.assertContains(self.browser.get(self.preview), "assigned")
+        self.assertNotContains(self.browser.get(self.preview), "Already booked")
+
+    def test_staff_events_registration_region_and_open(self):
+        self.inbox_fixture()
+        self.client.force_authenticate(None)
+        data = {"fullName": "Portal Customer", "companyName": "New workshop",
+                "phone": "0500000000", "regionId": self.r.pk, "email": "new@example.com",
+                "password": "Something!2026-542"}
+        self.post(A + "register/", data, 201)
+        self.post(A + "register/", data, 201)
+        rows = self.staff_recipients("customer_registered", self.manager, self.peer, self.sales)
+        note = rows.get(recipient=self.manager.user)
+        post = {"action": "open", "note": note.pk}
+        self.assertEqual(self.browser.post(self.inbox, post).status_code, 404)
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(self.preview), "New workshop")
+        company = m.CustomerCompany.objects.get(name="New workshop")
+        self.assertRedirects(self.browser.post(self.inbox, post),
+                             reverse("admin:web_customercompany_change", args=[company.pk]))
+        self.manager.region = self.j
+        self.manager.save()
+        self.assertNotContains(self.browser.get(self.inbox), "New workshop")
+        self.assertEqual(self.browser.post(self.inbox, post).status_code, 404)
+
+    def test_staff_events_service_rental_and_inactive(self):
+        self.inbox_fixture()
+        self.peer.user.is_active = False
+        self.peer.user.save()
+        self.remote.region = self.r
+        self.remote.save()
+        self.remote.user.groups.set([Group.objects.get(name="Admin")])
+        self.post(C + "service-requests/", {"site_id": self.site.pk, "equipment_ids": [self.e.pk],
+                                           "description": "Repair my forklift"}, 201)
+        self.staff_recipients("service_requested", self.manager, self.remote)
+        m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=2)
+        self.post(C + "rentals/", {"items": [{"id": "drill", "quantity": 1}]}, 201)
+        self.staff_recipients("rental_requested", self.manager, self.remote)
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(self.preview), "New rental order")
+        self.assertContains(self.browser.get(self.inbox), "New service request")
+
+        self.manager.user.groups.set([Group.objects.get(name="Sales Executive")])
+        self.assertNotContains(self.browser.get(self.inbox), "New service request")
+
+    def test_staff_events_appointment_and_request(self):
+        self.inbox_fixture()
+        self.browser.force_login(self.manager.user)
+        start = (timezone.now() + timedelta(days=6)).replace(hour=10, minute=0, second=0, microsecond=0)
+        data = {"job_equipment": self.assignment.job_equipment_id, "technician": self.t1.pk,
+                "assignment": self.assignment.pk, "purpose": "inspection", "status": "planned",
+                "scheduled_start": f"{start.date()}T10:00:00", "scheduled_end": f"{start.date()}T11:00:00",
+                "schedule_version": 1}
+        response = self.browser.post(reverse("admin:web_serviceappointment_add"), data)
+        self.assertEqual(response.status_code, 302)
+        visit = self.staff_recipients("appointment_scheduled", self.t1).get().appointment
+        request = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                            {"date": str((start + timedelta(days=2)).date()), "reason": "Closed"}, 201)
+        self.staff_recipients("visit_request", self.manager, self.peer)
+        self.post(C + f"reschedules/{request['id']}/respond/", {"action": "withdraw"})
+        self.staff_recipients("visit_request", self.manager, self.peer, self.manager, self.peer)
+        url = reverse("admin:web_serviceappointment_change", args=[visit.pk])
+        self.assertEqual(self.browser.post(url, {**data, "status": "cancelled"}).status_code, 302)
+        self.staff_recipients("visit_changed", self.t1)
+
+    def test_staff_events_progress_and_billing_exclude_actor(self):
+        from web.staff_events import workflow_event
+
+        self.inbox_fixture()
+        self.client.force_authenticate(self.t1.user)
+        self.post(S + f"assignments/{self.assignment.pk}/respond/", {"status": "accepted"})
+        machine = self.assignment.job_equipment
+        self.post(S + f"services/{machine.pk}/progress/",
+                  {"status": "awaiting_parts", "visibility": "internal", "message": "Private cost"}, 201)
+        rows = self.staff_recipients("service_progress", self.manager, self.peer)
+        self.assertFalse(rows.filter(message__contains="Private cost").exists())
+        invoice = self.invoice()
+        workflow_event(self.manager.user, "invoice.issued", invoice)
+        workflow_event(self.manager.user, "invoice.issued", invoice)
+        self.staff_recipients("invoice_issued", self.peer)
+        self.client.force_authenticate(self.manager.user)
+        pay = {"idempotency_key": str(uuid4()), "amount": "24.00", "method": "cash",
+               "paid_at": timezone.now().isoformat()}
+        self.post(S + f"invoices/{invoice.pk}/payments/", pay, 201)
+        self.post(S + f"invoices/{invoice.pk}/payments/", pay)
+        self.staff_recipients("payment_recorded", self.peer)
+        self.post(S + f"invoices/{invoice.pk}/credit-notes/",
+                  {"number": "CN-30", "reason": "Adjustment", "amount": "30"}, 201)
+        self.staff_recipients("credit_issued", self.peer)
+
+    def test_staff_events_reports_and_quotation(self):
+        from web.staff_events import workflow_event
+
+        self.inbox_fixture()
+        self.client.force_authenticate(self.t1.user)
+        self.post(S + f"assignments/{self.assignment.pk}/respond/", {"status": "accepted"})
+        machine = self.assignment.job_equipment
+        report = m.InspectionReport.objects.create(
+            job_equipment=machine, technician=self.t1, inspected_at=timezone.now(),
+            assignment=self.assignment,
+        )
+        self.post(S + f"reports/inspection/{report.pk}/submit/", {})
+        self.staff_recipients("report_approval", self.manager, self.peer)
+        workflow_event(self.owner, "inspection.approved", report)
+        recipients = self.staff_recipients("report_approved", self.manager, self.peer,
+                                           self.sales, self.t1)
+        note = recipients.get(recipient=self.t1.user)
+        self.assertRedirects(self.browser.post(self.inbox, {"action": "open", "note": note.pk}),
+                             reverse("admin:web_inspectionreport_change", args=[report.pk]))
+        quote = m.Quotation.objects.create(job_equipment=machine, inspection_report=report,
+                                           region=self.r, currency="SAR")
+        workflow_event(self.sales.user, "quotation.approved", quote)
+        self.staff_recipients("quotation_decision", self.manager, self.peer)
+        self.browser.force_login(self.staff)
+        self.assertNotContains(self.browser.get(self.inbox), note.title)
+        self.assertContains(self.browser.get(reverse("admin:web_notification_changelist")),
+                            note.title)
+
+    def test_staff_events_stale_visit_and_registration_fallback(self):
+        from web.staff_events import visit_changed, workflow_event
+
+        self.inbox_fixture()
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=self.assignment.job_equipment, purpose="inspection",
+            technician=self.t1, assignment=self.assignment,
+            scheduled_start=timezone.now() + timedelta(days=2),
+            scheduled_end=timezone.now() + timedelta(days=2, hours=1),
+        )
+        self.client.force_authenticate(self.manager.user)
+        self.post(S + f"services/{self.assignment.job_equipment_id}/assign/",
+                  {"technician_id": self.t2.pk, "purpose": "inspection", "reason": "Changed"}, 201)
+        visit_changed(self.manager.user, visit)
+        self.staff_recipients("visit_changed")
+        self.remote.user.groups.clear()
+        workflow_event(self.other, "customer.registered", self.co2)
+        only = m.Notification.objects.get(event_type="customer_registered")
+        self.assertEqual(only.recipient, self.staff)
+        self.browser.force_login(self.staff)
+        self.assertContains(self.browser.get(self.preview), only.title)
+
     def staff_note(self, user, title, **extra):
         return m.Notification.objects.create(
             recipient=user, title=title, event_type="assignment", message="Inspect the crane",
