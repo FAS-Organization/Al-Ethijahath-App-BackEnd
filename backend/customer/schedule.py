@@ -206,6 +206,7 @@ def request_date(request, pk):
     )
     if (
         v.status not in ("planned", "confirmed")
+        or v.actual_arrival or v.actual_end
         or v.scheduled_start <= timezone.now()
         or v.reschedule_requests.filter(status__in=OPEN).exists()
     ):

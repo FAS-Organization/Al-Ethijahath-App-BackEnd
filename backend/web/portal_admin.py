@@ -14,7 +14,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
-from . import models as m
+from . import models as m, visit_attendance
 from .appointment_schedule import (
     ACTIVE_APPOINTMENT_STATUSES,
     OPEN_RESCHEDULE_STATUSES,
@@ -1281,6 +1281,8 @@ class AMCCoverageAdmin(ScopedAdmin):
 
 
 class AppointmentForm(forms.ModelForm):
+    attendance_revision = forms.CharField(required=False, widget=forms.HiddenInput)
+
     class Media:
         js = ("web/appointment-overlap.js",)
 
@@ -1291,6 +1293,8 @@ class AppointmentForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.initial["attendance_revision"] = self.instance.updated_at.isoformat()
         scheduled_start = self.fields.get("scheduled_start")
         if scheduled_start is None:
             return
@@ -1335,6 +1339,12 @@ class AppointmentForm(forms.ModelForm):
         # Django admin wraps the change POST in a transaction. Hold the same
         # appointment lock used when customers request a new date.
         current = m.ServiceAppointment.objects.select_for_update().get(pk=self.instance.pk)
+        revision = cleaned.get("attendance_revision")
+        if revision and revision != current.updated_at.isoformat():
+            raise ValidationError("This appointment has changed. Reload to see the latest recorded times.")
+        for name in ("actual_arrival", "actual_end"):
+            if name in cleaned and name not in self.changed_data:
+                cleaned[name] = getattr(current, name)
         if cleaned.get("schedule_version") != current.schedule_version:
             raise ValidationError("The appointment schedule has changed. Reload this page and try again.")
         if not all(field in cleaned for field in SCHEDULE_TIME_FIELDS):
@@ -1359,7 +1369,39 @@ class AppointmentForm(forms.ModelForm):
         return cleaned
 
 
-class AppointmentAdmin(ScopedAdmin):
+class AppointmentAdmin(WorkflowAdmin):
+    change_list_template = "admin/appointment_change_list.html"
+    change_form_template = "admin/appointment_change_form.html"
+    list_display = ("__str__", "time_on_site", "staff_actions")
+    readonly_fields = ("time_on_site", "staff_actions")
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related(
+            "assignment", "job_equipment__job__region"
+        ).annotate(has_open_request=Exists(m.RescheduleRequest.objects.filter(
+            appointment_id=OuterRef("pk"), status__in=OPEN_RESCHEDULE_STATUSES,
+        )))
+
+    @admin.display(description="Time on site", empty_value="—")
+    def time_on_site(self, obj):
+        return visit_attendance.duration(obj)
+
+    def staff_actions(self, request, obj):
+        if not obj or not obj.pk:
+            return ""
+        if obj.actual_end:
+            return "Departure recorded"
+        if not hasattr(request, "_attendance_profile"):
+            request._attendance_profile = visit_attendance.technician(request.user)
+        action = visit_attendance.available(request._attendance_profile, obj, timezone.now())
+        if not action:
+            return "On site" if obj.actual_arrival else "—"
+        return format_html(
+            '<button type="submit" class="button" form="visit-attendance" name="visit" value="{}">{}</button>',
+            visit_attendance.button_token(obj, action),
+            "Record arrival" if action == "arrival" else "Record departure",
+        )
+
     form = AppointmentForm
     job_reference_fields = ("job_equipment__job_id", "job_equipment__suffix")
     search_fields = ("technician__user__email", "job_equipment__job__company__name")

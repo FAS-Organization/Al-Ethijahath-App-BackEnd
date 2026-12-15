@@ -55,6 +55,7 @@ def visit_row(v):
         "is_amc": bool(m.amc_coverage_id),
         "technician": v.technician.user.get_full_name() if v.technician_id else None,
         "can_reschedule": v.status in ("planned", "confirmed")
+        and not v.actual_arrival and not v.actual_end
         and v.scheduled_start > timezone.now()
         and not open_req,
         "reschedule": (

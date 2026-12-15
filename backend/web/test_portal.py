@@ -3524,3 +3524,170 @@ class PortalTests(APITestCase):
         self.assertEqual(note.message, window)
         m.ServiceAppointment.objects.filter(pk=v.pk).update(schedule_version=2)
         self.assertNotContains(self.browser.get(self.inbox), "3 days overdue when notified")
+
+    def attendance_fixture(self, purpose="repair"):
+        self.inbox_fixture()
+        a = self.assignment
+        a.purpose = "inspection" if purpose == "inspection" else "repair"
+        a.save()
+        self.client.force_authenticate(self.t1.user)
+        self.post(S + f"assignments/{a.pk}/respond/", {"status": "accepted"})
+        now = timezone.now()
+        self.visit = m.ServiceAppointment.objects.create(
+            job_equipment=a.job_equipment, assignment=a, technician=self.t1, purpose=purpose,
+            status="confirmed", scheduled_start=now - timedelta(minutes=5),
+            scheduled_end=now + timedelta(hours=2),
+        )
+        self.detail = reverse("admin:web_serviceappointment_change", args=[self.visit.pk])
+        self.stamp = reverse("staff-visit-attendance")
+
+    def attendance_token(self, label):
+        response = self.browser.get(self.detail)
+        self.assertContains(response, label)
+        self.assertContains(response, 'id="visit-attendance"')
+        return re.search(r'name="visit" value="([^"]+)"', response.content.decode()).group(1)
+
+    def test_visit_attendance_buttons_and_notifications(self):
+        self.attendance_fixture()
+        self.peer.user.groups.set([Group.objects.get(name="Admin")])
+        self.remote.region, self.remote.global_scope = None, True
+        self.remote.save()
+        self.assertContains(self.browser.get(reverse("admin:web_serviceappointment_changelist")),
+                            "Record arrival")
+        token = self.attendance_token("Record arrival")
+        now = timezone.now()
+        with patch("django.utils.timezone.now", return_value=now):
+            self.assertRedirects(self.browser.post(self.stamp, {
+                "visit": token, "actual_arrival": "2000-01-01", "actual_end": "2090-01-01",
+            }), self.detail)
+        self.visit.refresh_from_db()
+        self.assertEqual(self.visit.actual_arrival, now)
+        self.assertIsNone(self.visit.actual_end)
+        self.browser.post(self.stamp, {"visit": token})
+        self.staff_recipients("service_progress", self.manager, self.peer, self.remote)
+        self.assertContains(self.browser.get(self.detail), "Record departure")
+        self.browser.force_login(self.peer.user)
+        self.assertContains(self.browser.get(self.inbox), "Technician arrived on site")
+        self.assertNotContains(self.browser.get(self.detail), "Record departure")
+        self.browser.force_login(self.t1.user)
+        leave = self.attendance_token("Record departure")
+        end = now + timedelta(hours=2, minutes=15)
+        with patch("django.utils.timezone.now", return_value=end):
+            self.browser.post(self.stamp, {"visit": leave})
+        self.browser.post(self.stamp, {"visit": leave})
+        self.visit.refresh_from_db()
+        self.assertEqual(self.visit.actual_end, end)
+        self.assertEqual(self.visit.status, "confirmed")
+        self.assertContains(self.browser.get(self.detail), "2h 15m 00s")
+        self.assertNotContains(self.browser.get(self.detail), "Record departure")
+        rows = self.staff_recipients("service_progress", *([self.manager, self.peer, self.remote] * 2))
+        self.assertEqual(rows.filter(message__contains="2h 15m 00s").count(), 3)
+        self.assertFalse(self.owner.notifications.filter(event_type="service_progress").exists())
+        self.assertEqual(m.AuditEvent.objects.filter(action__in=("appointment.arrival",
+                         "appointment.departure"), actor=self.t1.user).count(), 2)
+        self.assignment.refresh_from_db()
+        self.assertEqual(self.assignment.status, "accepted")
+        self.assertFalse(self.visit.job_equipment.completed_at)
+
+    def test_visit_attendance_private_and_csrf(self):
+        self.attendance_fixture("inspection")
+        token = self.attendance_token("Record arrival")
+        self.assertEqual(self.browser.get(self.stamp).status_code, 405)
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.force_login(self.t1.user)
+        self.assertEqual(csrf.post(self.stamp, {"visit": token}).status_code, 403)
+        self.assertEqual(self.browser.post(self.stamp, {"visit": token + "x"}).status_code, 404)
+        for user in (self.t2.user, self.manager.user, self.staff, self.remote.user):
+            self.browser.force_login(user)
+            self.assertEqual(self.browser.post(self.stamp, {"visit": token}).status_code, 404)
+        self.visit.refresh_from_db()
+        self.assertIsNone(self.visit.actual_arrival)
+        self.browser.force_login(self.t1.user)
+        m.JobAssignment.objects.filter(pk=self.assignment.pk).update(status="reassigned")
+        self.browser.post(self.stamp, {"visit": token})
+        self.visit.refresh_from_db()
+        self.assertIsNone(self.visit.actual_arrival)
+        self.assertNotContains(self.browser.get(self.detail), "Record arrival")
+
+    def test_visit_attendance_stale_and_ineligible(self):
+        self.attendance_fixture("maintenance")
+        token = self.attendance_token("Record arrival")
+        visits = m.ServiceAppointment.objects.filter(pk=self.visit.pk)
+        visits.update(schedule_version=2)
+        self.browser.post(self.stamp, {"visit": token})
+        self.visit.refresh_from_db()
+        self.assertIsNone(self.visit.actual_arrival)
+        for status in ("missed", "cancelled", "completed"):
+            visits.update(status=status)
+            self.assertNotContains(self.browser.get(self.detail), "Record arrival")
+        visits.update(status="planned")
+        m.RescheduleRequest.objects.create(
+            appointment=self.visit, requested_by=self.owner, appointment_version=2,
+            original_start=self.visit.scheduled_start, original_end=self.visit.scheduled_end,
+            proposed_date=timezone.localdate() + timedelta(days=2), reason="Closed",
+        )
+        self.assertNotContains(self.browser.get(self.detail), "Record arrival")
+        self.visit.reschedule_requests.update(status="withdrawn")
+        with patch("django.utils.timezone.now", return_value=timezone.now() - timedelta(days=2)):
+            self.assertNotContains(self.browser.get(self.detail), "Record arrival")
+        visits.update(assignment=None)
+        self.assertNotContains(self.browser.get(self.detail), "Record arrival")
+
+    def test_visit_attendance_overnight_after_approval(self):
+        self.attendance_fixture()
+        token = self.attendance_token("Record arrival")
+        self.browser.post(self.stamp, {"visit": token})
+        self.visit.refresh_from_db()
+        m.JobEquipment.objects.filter(pk=self.visit.job_equipment_id).update(
+            status="completed", completed_at=timezone.now(),
+        )
+        leave = self.attendance_token("Record departure")
+        end = self.visit.actual_arrival + timedelta(hours=26)
+        with patch("django.utils.timezone.now", return_value=end):
+            self.browser.post(self.stamp, {"visit": leave})
+        self.assertContains(self.browser.get(self.detail), "26h 00m 00s")
+        self.visit.refresh_from_db()
+        self.assertEqual(self.visit.job_equipment.status, "completed")
+
+    def test_visit_attendance_stale_admin_and_early_arrival(self):
+        from customer.records import visit_row
+        from web.management.commands.process_portal import eligible
+        from zoneinfo import ZoneInfo
+
+        self.attendance_fixture()
+        v = self.visit
+        local = timezone.localtime(timezone.now(), ZoneInfo(self.r.timezone))
+        now = (local + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+        v.scheduled_start = now + timedelta(minutes=10)
+        v.scheduled_end = now + timedelta(hours=1)
+        v.save()
+        v.refresh_from_db()
+        manager = Client()
+        manager.force_login(self.manager.user)
+        page = manager.get(self.detail)
+        self.assertContains(page, 'name="attendance_revision"')
+        revision = page.context["adminform"].form["attendance_revision"].value()
+        data = {
+            "job_equipment": v.job_equipment_id, "technician": v.technician_id,
+            "assignment": v.assignment_id, "schedule_version": v.schedule_version,
+            "scheduled_start": v.scheduled_start.strftime("%Y-%m-%dT%H:%M:%S"),
+            "scheduled_end": v.scheduled_end.strftime("%Y-%m-%dT%H:%M:%S"),
+            "status": "confirmed", "purpose": v.purpose, "attendance_revision": revision,
+        }
+        with patch("django.utils.timezone.now", return_value=now):
+            csrf = Client(enforce_csrf_checks=True)
+            csrf.force_login(self.t1.user)
+            page = csrf.get(self.detail)
+            token = re.search(r'name="visit" value="([^"]+)"', page.content.decode()).group(1)
+            self.assertEqual(csrf.post(self.stamp, {
+                "visit": token, "csrfmiddlewaretoken": csrf.cookies["csrftoken"].value,
+            }).status_code, 302)
+            v.refresh_from_db()
+            self.assertFalse(visit_row(v)["can_reschedule"])
+            self.assertFalse(eligible(m.Notification(appointment=v, event_type="upcoming_service")))
+            self.client.force_authenticate(self.owner)
+            self.post(C + f"appointments/{v.pk}/reschedule/",
+                      {"date": str(now.date() + timedelta(days=2)), "reason": "Closed"}, 400)
+        self.assertContains(manager.post(self.detail, data), "Reload to see the latest recorded times")
+        v.refresh_from_db()
+        self.assertEqual(v.actual_arrival, now)

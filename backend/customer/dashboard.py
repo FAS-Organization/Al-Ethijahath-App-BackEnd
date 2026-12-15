@@ -73,7 +73,7 @@ def dashboard(request):
     upcoming = ServiceAppointment.objects.filter(
         job_equipment__job__company=c,
         status__in=["planned", "confirmed"],
-        scheduled_start__gt=timezone.now(),
+        scheduled_start__gt=timezone.now(), actual_arrival=None, actual_end=None,
     )
     return Response(
         {

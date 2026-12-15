@@ -37,6 +37,8 @@ def eligible(note):
             f":{note.appointment.schedule_version}"
         ):
             return False
+        if note.appointment.actual_arrival or note.appointment.actual_end:
+            return False
         return note.appointment.scheduled_start > timezone.now() and note.appointment.status in (
             "planned",
             "confirmed",
@@ -66,7 +68,7 @@ def reminders():
             rows = ServiceAppointment.objects.filter(
                 job_equipment__job__region=policy.region,
                 status__in=["planned", "confirmed"],
-                scheduled_start__gt=timezone.now(),
+                scheduled_start__gt=timezone.now(), actual_arrival=None, actual_end=None,
             )
         else:
             rows = Quotation.objects.filter(
