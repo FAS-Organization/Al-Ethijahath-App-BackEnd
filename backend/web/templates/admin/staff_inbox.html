@@ -34,7 +34,9 @@
                 {% if note.shortcut %}
                   <button class="button" name="action" value="workflow">{{ note.shortcut.0 }}</button>
                 {% endif %}
-                <button class="button" name="action" value="open">{{ note.record_label }}</button>
+                {% if note.event_type != "amc_overdue" %}
+                  <button class="button" name="action" value="open">{{ note.record_label }}</button>
+                {% endif %}
                 {% if not note.read_at %}<button class="button" name="action" value="read">Mark as read</button>{% endif %}
               </form>
             </td>

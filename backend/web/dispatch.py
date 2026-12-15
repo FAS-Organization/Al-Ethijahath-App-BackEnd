@@ -16,7 +16,7 @@ from .models import EmployeeProfile, JobAssignment, JobEquipment, ServiceJob, Se
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
 @transaction.atomic
-def assign(request, pk):
+def assign(request, pk, *, pending_assignment=None):
     machine = get_object_or_404(JobEquipment.objects.select_for_update(), pk=pk)
     job = machine.job
     staff_region(request.user, "web.assign_technician", job.region_id)
@@ -40,6 +40,14 @@ def assign(request, pk):
         .filter(purpose=purpose, status__in=["accepted", "pending"])
         .first()
     )
+    # The technician may have responded since the escalation form was opened.
+    # Recheck after acquiring the same locks used by respond().
+    if pending_assignment is not None and (
+        not previous or previous.pk != pending_assignment or previous.status != "pending"
+        or previous.assigned_by_id != request.user.pk or previous.ended_at or previous.responded_at
+        or job.status == "completed" or machine.completed_at or job.is_historical_import
+    ):
+        raise ValidationError("This escalation has changed. Refresh your inbox before continuing.")
     note = serializers.CharField(max_length=1500, allow_blank=True).run_validation(
         request.data.get("instructions", "")
     )

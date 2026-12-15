@@ -1749,6 +1749,13 @@ class Notification(Record):
         INTERNAL_FINALIZED = "internal_finalized", "Internal inspection finalized"
         PURCHASE_SUBMITTED = "purchase_submitted", "Purchase report submitted"
         SIGNED_RETURN = "signed_return", "Signed return awaiting verification"
+        AMC_EXPIRY = "amc_expiry", "AMC contract expiry"
+        AMC_DUE = "amc_due", "Upcoming AMC maintenance"
+        AMC_OVERDUE = "amc_overdue", "Unassigned overdue maintenance"
+        DISPATCH_DUE = "dispatch_due", "Assignment awaiting response"
+        DISPATCH_LATE = "dispatch_late", "Unanswered assignment escalation"
+        VISIT_DUE = "visit_due", "Upcoming appointment"
+        VISIT_LATE = "visit_late", "Overdue appointment"
 
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="notifications"

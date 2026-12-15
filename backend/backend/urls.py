@@ -2,13 +2,17 @@ from django.contrib import admin
 from django.urls import include, path
 
 from web import dispatch, operations, repair_inspection, staff_files, staff_forms
-from web import staff_inbox
+from web import staff_inbox, staff_maintenance
 from web.publication import publish_view
 from customer import decisions, schedule
 from customer.ledger import issue_credit_note
 from customer.rentals import review as rental_review
 
 urlpatterns = [
+    path("admin/portal/amc-overdue/<int:pk>/", admin.site.admin_view(staff_maintenance.overdue),
+         name="staff-amc-overdue"),
+    path("admin/portal/amc-plan/<int:pk>/<str:due>/", admin.site.admin_view(staff_maintenance.plan),
+         name="staff-amc-plan"),
     path("admin/portal/notifications/", admin.site.admin_view(staff_inbox.inbox),
          name="staff-inbox"),
     path("admin/portal/notifications/preview/", admin.site.admin_view(staff_inbox.preview),

@@ -12,14 +12,15 @@ LINKS = ("assignment", "appointment", "job_equipment", "invoice", "quotation", "
 DIRECT = {m.Notification._meta.get_field(f).related_model: f for f in LINKS}
 # These records have no Notification FK. Only exact, scoped change URLs are valid.
 EXTRA = (m.CustomerCompany, m.ServiceJob, m.RentalOrder, m.RescheduleRequest,
-         m.InspectionReport, m.JobCompletionCard, m.EmailApprovalSubmission)
+         m.InspectionReport, m.JobCompletionCard, m.EmailApprovalSubmission,
+         m.Region, m.AMCContract, m.AMCEquipmentCoverage)
 
 
 def change_url(model, pk):
     return reverse(f"admin:web_{model._meta.model_name}_change", args=[pk])
 
 
-def send(actor, target, recipients, event, key, title, message):
+def send(actor, target, recipients, event, key, title, message, *, preview=False):
     model = type(target)
     link = {DIRECT[model]: target} if model in DIRECT else {}
     if not link and model not in EXTRA:
@@ -35,12 +36,16 @@ def send(actor, target, recipients, event, key, title, message):
             continue
         if not scoped(model.objects.filter(pk=target.pk), user).exists():
             continue
-        m.Notification.objects.get_or_create(
-            recipient=user, event_key=f"staff:v2:{key}",
+        identity = dict(recipient=user, event_key=f"staff:v2:{key}")
+        if preview:
+            delivered += int(not m.Notification.objects.filter(**identity).exists())
+            continue
+        _, created = m.Notification.objects.get_or_create(
+            **identity,
             defaults=dict(event_type=event, title=title[:200], message=message,
                           destination_path=change_url(model, target.pk), **link),
         )
-        delivered += 1
+        delivered += int(created)
     return delivered
 
 
@@ -190,3 +195,19 @@ def workflow_event(actor, action, obj):
                         "credit.issued": ("credit_issued", "Credit note issued")}[action]
         team(invoice.region_id, event, title, f"Invoice {invoice.number} · {invoice.company.name}",
              target=invoice)
+
+
+def overdue_details(visit, window, at):
+    """Describe lateness at the time of the alert, even after a visit is closed."""
+    minutes = max(0, int((at - visit.scheduled_end).total_seconds() // 60))
+    if minutes < 1:
+        duration = "Less than a minute"
+    else:
+        for size, unit in ((1440, "day"), (60, "hour"), (1, "minute")):
+            if minutes >= size:
+                count = minutes // size
+                duration = f"{count} {unit}" + ("" if count == 1 else "s")
+                break
+    technician_id = visit.technician.employee_id if visit.technician_id else "Unassigned"
+    return (f"{visit.get_purpose_display()} · Technician: {technician_id}\n"
+            f"{window}\n{duration} overdue when notified")

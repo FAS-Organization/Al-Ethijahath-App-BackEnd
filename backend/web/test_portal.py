@@ -3206,3 +3206,321 @@ class PortalTests(APITestCase):
         )
         self.other.refresh_from_db()
         self.assertTrue(self.other.check_password("Test-462!word"))
+
+    def run_reminders(self, now, *args):
+        out = StringIO()
+        with patch("django.utils.timezone.now", return_value=now):
+            call_command("process_staff_reminders", *args, stdout=out)
+        return out.getvalue()
+
+    def reminder_coverage(self, days):
+        from web.staff_maintenance import local_day
+        today = local_day(self.r)
+        contract = m.AMCContract.objects.create(
+            company=self.co, contract_number="PLAN", status="active",
+            start_date=today - timedelta(days=60), end_date=today + timedelta(days=30),
+        )
+        return m.AMCEquipmentCoverage.objects.create(
+            contract=contract, equipment=self.e, internal_reference="F100",
+            start_date=contract.start_date, end_date=contract.end_date,
+            next_service_due_date=today + timedelta(days=days),
+        )
+
+    def test_staff_reminder_dispatch_boundary_and_escalation(self):
+        self.inbox_fixture()
+        start = self.assignment.assigned_at
+        self.run_reminders(start + timedelta(hours=11))
+        self.staff_recipients("dispatch_due")
+        self.assertIn("Would create 1", self.run_reminders(start + timedelta(hours=12), "--dry-run"))
+        self.staff_recipients("dispatch_due")
+        self.run_reminders(start + timedelta(hours=12))
+        self.staff_recipients("dispatch_due", self.t1)
+        self.staff_recipients("dispatch_late")
+        self.assertContains(self.browser.get(self.preview), "Respond to assignment", count=1)
+        self.run_reminders(start + timedelta(hours=24))
+        self.staff_recipients("dispatch_late", self.manager)
+        self.assertIn("Created 0", self.run_reminders(start + timedelta(hours=25)))
+        self.assertFalse(m.NotificationDelivery.objects.exists())
+
+    def test_staff_reminder_settings_and_closed_work(self):
+        from django.core.management.base import CommandError
+        import os
+        self.inbox_fixture()
+        now = self.assignment.assigned_at + timedelta(hours=4)
+        with patch.dict(os.environ, STAFF_REMINDER_INTERVALS='{"assignment_hours": 4}'):
+            self.run_reminders(now)
+        self.staff_recipients("dispatch_due", self.t1)
+        m.ServiceJob.objects.update(is_historical_import=True)
+        self.run_reminders(now + timedelta(days=1))
+        self.staff_recipients("dispatch_late")
+        with patch.dict(os.environ, STAFF_REMINDER_INTERVALS='{"escalation_hours": 1}'):
+            with self.assertRaises(CommandError):
+                self.run_reminders(now)
+
+    def test_staff_reminder_appointment_and_review(self):
+        self.inbox_fixture()
+        now = timezone.now()
+        start = now + timedelta(hours=24)
+        v = m.ServiceAppointment.objects.create(
+            job_equipment=self.assignment.job_equipment, purpose="inspection",
+            technician=self.t1, assignment=self.assignment, scheduled_start=start,
+            scheduled_end=start + timedelta(hours=1),
+        )
+        self.post(C + f"appointments/{v.pk}/reschedule/",
+                  {"date": str((start + timedelta(days=2)).date()), "reason": "Closed"}, 201)
+        self.run_reminders(now)
+        self.staff_recipients("visit_due", self.t1)
+        self.run_reminders(start + timedelta(minutes=1))
+        self.staff_recipients("visit_request", self.manager, self.peer, self.manager, self.peer)
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(self.preview), "Review request", count=1)
+        self.run_reminders(start + timedelta(hours=2))
+        self.staff_recipients("visit_late", self.manager, self.t1)
+        m.ServiceAppointment.objects.update(actual_arrival=start, schedule_version=2)
+        self.run_reminders(start + timedelta(hours=3))
+        self.staff_recipients("visit_late", self.manager, self.t1)
+
+    def test_staff_reminder_expiry_and_maintenance(self):
+        self.inbox_fixture()
+        now = timezone.now()
+        c = self.reminder_coverage(7)
+        self.run_reminders(now)
+        self.staff_recipients("amc_expiry", self.manager, self.peer, self.sales)
+        self.staff_recipients("amc_due", self.manager, self.peer)
+        self.browser.force_login(self.sales.user)
+        self.assertContains(self.browser.get(self.inbox), "AMC PLAN")
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(self.inbox), "Create maintenance job")
+        self.run_reminders(now + timedelta(days=6))
+        self.staff_recipients("amc_due", self.manager, self.peer, self.manager, self.peer)
+        c.is_active = False
+        c.save()
+        for days in (15, 23, 30, 31):
+            self.run_reminders(now + timedelta(days=days))
+        self.staff_recipients("amc_expiry", *([self.manager, self.peer, self.sales] * 4))
+        self.staff_recipients("amc_overdue")
+
+    def test_staff_reminder_live_list_and_dispatch(self):
+        self.inbox_fixture()
+        now = timezone.now()
+        c = self.reminder_coverage(-2)
+        self.run_reminders(now)
+        self.run_reminders(now)
+        notes = self.staff_recipients("amc_overdue", self.manager, self.peer)
+        url = reverse("staff-amc-overdue", args=[self.r.pk])
+        plan = reverse("staff-amc-plan", args=[c.pk, c.next_service_due_date])
+        for profile in (self.remote, self.sales, self.t1):
+            self.browser.force_login(profile.user)
+            self.assertEqual(self.browser.get(url).status_code, 404)
+            self.assertEqual(self.browser.post(plan).status_code, 404)
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(self.inbox), "View overdue maintenance")
+        self.assertRedirects(self.browser.post(self.inbox, {
+            "action": "workflow", "note": notes.get(recipient=self.manager.user).pk,
+        }), url)
+        self.assertContains(self.browser.get(url), plan)
+        self.assertContains(self.browser.get(plan), "Create job and continue")
+        self.assertFalse(m.JobEquipment.objects.filter(amc_coverage=c).exists())
+        result = self.browser.post(plan)
+        machine = m.JobEquipment.objects.get(amc_coverage=c)
+        self.assertRedirects(result, reverse("portal-workflow", args=["assign", machine.pk],
+                                             query={"purpose": "repair"}))
+        self.browser.post(plan)
+        self.assertEqual(m.JobEquipment.objects.filter(amc_coverage=c).count(), 1)
+        self.assertContains(self.browser.get(url), "Assign technician")
+        a = m.JobAssignment.objects.create(job_equipment=machine, technician=self.t2,
+                                            assigned_by=self.manager.user, purpose="repair")
+        self.assertFalse(self.browser.get(url).context["rows"])
+        self.run_reminders(now + timedelta(days=1))
+        self.staff_recipients("amc_overdue", self.manager, self.peer)
+        a.status, a.decline_reason, a.responded_at = "declined", "Busy", now
+        a.save()
+        self.assertContains(self.browser.get(url), "Reassign technician")
+        self.run_reminders(now + timedelta(days=2))
+        self.staff_recipients("amc_overdue", self.manager, self.peer, self.manager, self.peer)
+        machine.status = "completed"
+        machine.save()
+        self.assertFalse(self.browser.get(url).context["rows"])
+        c.next_service_due_date += timedelta(days=1)
+        c.save()
+        self.assertContains(self.browser.get(url), "Create maintenance job")
+        self.assertEqual(self.browser.post(plan).status_code, 404)
+
+    def test_staff_reminder_regional_digest_and_cycle(self):
+        self.inbox_fixture()
+        self.remote.region, self.remote.global_scope = None, True
+        self.remote.save()
+        self.peer.user.groups.set([Group.objects.get(name="Admin")])
+        c = self.reminder_coverage(-1)
+        e = m.Equipment.objects.create(company=self.co, current_site=self.site,
+                                        equipment_type=self.e.equipment_type)
+        m.AMCEquipmentCoverage.objects.create(
+            contract=c.contract, equipment=e, internal_reference="F200", start_date=c.start_date,
+            end_date=c.end_date, next_service_due_date=c.next_service_due_date,
+        )
+        now = timezone.now()
+        self.run_reminders(now)
+        rows = self.staff_recipients("amc_overdue", self.manager, self.peer, self.remote)
+        self.assertIn("F100", rows.first().message)
+        self.assertIn("F200", rows.first().message)
+        self.remote.region, self.remote.global_scope = self.j, False
+        self.remote.save()
+        self.browser.force_login(self.remote.user)
+        self.assertNotContains(self.browser.get(self.inbox), "F100")
+        machine = self.assignment.job_equipment
+        machine.amc_coverage = c
+        machine.save()
+        m.ServiceAppointment.objects.create(
+            job_equipment=machine, purpose="maintenance", original_due_date=c.next_service_due_date,
+            scheduled_start=now, scheduled_end=now + timedelta(hours=1),
+        )
+        from web.staff_maintenance import waiting, local_day
+        def items():
+            return [item.internal_reference for item, _, _ in waiting(self.r, local_day(self.r))]
+        self.assertCountEqual(items(), ["F100", "F200"])
+        m.JobAssignment.objects.create(job_equipment=machine, purpose="repair", technician=self.t2,
+                                       assigned_by=self.manager.user)
+        self.assertEqual(items(), ["F200"])
+
+    def test_staff_reminder_no_stale_or_customer_waiting_request(self):
+        self.inbox_fixture()
+        now = timezone.now()
+        start = now + timedelta(hours=8)
+        v = m.ServiceAppointment.objects.create(
+            job_equipment=self.assignment.job_equipment, purpose="inspection",
+            technician=self.t1, assignment=self.assignment, scheduled_start=start,
+            scheduled_end=start + timedelta(hours=1),
+        )
+        r = m.RescheduleRequest.objects.create(
+            appointment=v, requested_by=self.owner, appointment_version=1,
+            original_start=start, original_end=v.scheduled_end, proposed_date=start.date(),
+            reason="Closed", status="alternative", alternative_date=start.date() + timedelta(days=2),
+        )
+        self.run_reminders(now + timedelta(days=1))
+        self.staff_recipients("visit_request")
+        m.RescheduleRequest.objects.filter(pk=r.pk).update(alternative_accepted_at=now)
+        self.run_reminders(now + timedelta(days=1))
+        self.staff_recipients("visit_request", self.manager, self.peer)
+        m.ServiceAppointment.objects.update(schedule_version=2, status="cancelled")
+        self.run_reminders(now + timedelta(days=2))
+        self.staff_recipients("visit_request", self.manager, self.peer)
+        self.staff_recipients("visit_late", self.manager, self.t1)
+
+    def test_staff_reminder_superuser_dispatcher_only(self):
+        self.inbox_fixture()
+        other = m.User.objects.create_superuser("other-root@example.com", "Staff-test-582!")
+        a = self.assignment
+        a.assigned_by = self.staff
+        a.save()
+        now = a.assigned_at + timedelta(hours=25)
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=a.job_equipment, assignment=a, technician=self.t1,
+            purpose="inspection", created_by=other, scheduled_start=now - timedelta(hours=2),
+            scheduled_end=now - timedelta(hours=1),
+        )
+        self.assertIn("dispatch_late: 1", self.run_reminders(now, "--dry-run"))
+        self.assertFalse(self.staff.notifications.exists())
+        self.run_reminders(now)
+        self.assertIn("Created 0", self.run_reminders(now))
+        self.assertEqual(m.Notification.objects.get(event_type="dispatch_late").recipient, self.staff)
+        self.assertCountEqual(
+            m.Notification.objects.filter(event_type="visit_late").values_list("recipient_id", flat=True),
+            [self.staff.pk, self.t1.user_id],
+        )
+        self.assertFalse(other.notifications.exists())
+        self.browser.force_login(self.staff)
+        page = self.browser.get(self.inbox)
+        self.assertContains(page, "Assignment still unanswered")
+        self.assertContains(page, "Appointment overdue")
+        for field, obj in (("appointment", visit), ("assignment", a)):
+            note = self.staff.notifications.get(**{field: obj})
+            self.assertRedirects(self.browser.post(self.inbox, {"action": "open", "note": note.pk}),
+                                 reverse(f"admin:web_{obj._meta.model_name}_change", args=[obj.pk]))
+        self.staff.is_superuser = False
+        self.staff.save()
+        self.assertNotContains(self.browser.get(self.inbox), "Assignment still unanswered")
+
+    def test_staff_reminder_superuser_creator_without_assignment(self):
+        self.inbox_fixture()
+        now = timezone.now()
+        v = m.ServiceAppointment.objects.create(
+            job_equipment=self.assignment.job_equipment, purpose="inspection", created_by=self.staff,
+            scheduled_start=now - timedelta(hours=2), scheduled_end=now - timedelta(hours=1),
+        )
+        self.run_reminders(now)
+        self.assertEqual(m.Notification.objects.get(event_type="visit_late").recipient, self.staff)
+        self.staff.is_active = False
+        self.staff.save()
+        m.ServiceAppointment.objects.filter(pk=v.pk).update(schedule_version=2)
+        self.run_reminders(now)
+        self.assertEqual(m.Notification.objects.filter(event_type="visit_late").count(), 1)
+
+    def test_staff_refinement_superuser_reassignment(self):
+        self.inbox_fixture()
+        a = self.assignment
+        a.assigned_by = self.staff
+        a.save()
+        self.run_reminders(a.assigned_at + timedelta(hours=25))
+        note = self.staff.notifications.get(event_type="dispatch_late")
+        self.browser.force_login(self.staff)
+        self.assertContains(self.browser.get(self.preview), "Reassign technician")
+        self.assertContains(self.browser.get(self.inbox), "View assignment")
+        url = reverse("portal-workflow", args=["assign", a.job_equipment_id],
+                      query={"escalation": note.pk})
+        self.assertRedirects(self.browser.post(self.inbox, {"action": "workflow", "note": note.pk}), url)
+        form = self.browser.get(url).context["form"]
+        self.assertTrue(form.fields["purpose"].disabled)
+        self.assertTrue(form.fields["reason"].required)
+        self.assertNotIn(self.t1, form.fields["technician_id"].queryset)
+        self.browser.force_login(self.manager.user)
+        self.assertEqual(self.browser.get(url).status_code, 404)
+        self.browser.force_login(self.staff)
+        data = {"purpose": "repair", "technician_id": self.t2.pk, "reason": "No response"}
+        self.assertEqual(self.browser.post(url, data).status_code, 302)
+        a.refresh_from_db()
+        self.assertEqual(a.status, "reassigned")
+        self.assertEqual(a.replacement_assignment.technician, self.t2)
+        self.assertEqual(a.replacement_assignment.purpose, "inspection")
+        self.assertNotContains(self.browser.get(self.inbox), "Reassign technician")
+        self.assertRedirects(self.browser.post(url, data), self.inbox)
+
+    def test_staff_refinement_manager_stale_escalation(self):
+        self.inbox_fixture()
+        a = self.assignment
+        self.run_reminders(a.assigned_at + timedelta(hours=25))
+        self.browser.force_login(self.manager.user)
+        note = self.manager.user.notifications.get(event_type="dispatch_late")
+        url = reverse("portal-workflow", args=["assign", a.job_equipment_id],
+                      query={"escalation": note.pk})
+        self.assertContains(self.browser.get(url), "Reassign technician")
+        self.client.force_authenticate(self.t1.user)
+        self.post(S + f"assignments/{a.pk}/respond/", {"status": "accepted"})
+        self.assertNotContains(self.browser.get(self.inbox), "Reassign technician")
+        self.assertRedirects(self.browser.post(url, {"technician_id": self.t2.pk, "reason": "Late"}),
+                             self.inbox)
+        self.assertRedirects(self.browser.post(self.inbox, {"action": "workflow", "note": note.pk}),
+                             reverse("admin:web_jobassignment_change", args=[a.pk]))
+        a.refresh_from_db()
+        self.assertEqual(a.status, "accepted")
+
+    def test_staff_refinement_overdue_details(self):
+        self.inbox_fixture()
+        now = timezone.now()
+        v = m.ServiceAppointment.objects.create(
+            job_equipment=self.assignment.job_equipment, purpose="inspection",
+            technician=self.t1, assignment=self.assignment,
+            scheduled_start=now - timedelta(days=3, hours=1), scheduled_end=now - timedelta(days=3),
+        )
+        self.run_reminders(now)
+        note = self.manager.user.notifications.get(event_type="visit_late")
+        self.assertIn("Inspection · Technician: first", note.message)
+        self.assertIn("3 days overdue when notified", note.message)
+        self.assertIn("Asia/Riyadh", note.message)
+        window = note.message.splitlines()[1]
+        m.Notification.objects.filter(pk=note.pk).update(message=window)
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(self.inbox), "3 days overdue when notified")
+        note.refresh_from_db()
+        self.assertEqual(note.message, window)
+        m.ServiceAppointment.objects.filter(pk=v.pk).update(schedule_version=2)
+        self.assertNotContains(self.browser.get(self.inbox), "3 days overdue when notified")

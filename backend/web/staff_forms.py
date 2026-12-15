@@ -632,12 +632,34 @@ def workflow(request, task, pk):
     initial = {"version": getattr(obj, "version", None)}
     if task == "assign" and request.GET.get("purpose") in m.JobAssignment.Purpose.values:
         initial["purpose"] = request.GET["purpose"]
+    escalation = None
+    if task == "assign" and "escalation" in request.GET:
+        from .staff_inbox import personal, shortcut
+        key = request.GET["escalation"]
+        if not key.isascii() or not key.isdigit() or len(key) > 18:
+            raise Http404
+        note = get_object_or_404(
+            personal(request), pk=key, event_type="dispatch_late", assignment__job_equipment=obj,
+        )
+        escalation = note.assignment
+        if not shortcut(request, note, escalation):
+            messages.warning(request, "This escalation is no longer actionable. Check the assignment.")
+            return redirect("staff-inbox")
+        title = "Reassign technician"
+        initial["purpose"] = escalation.purpose
+        kwargs = {**kwargs, "pending_assignment": escalation.pk}
     form = form_class(
         request.POST if request.method == "POST" else None,
         request.FILES if request.method == "POST" else None,
         initial=initial,
     )
     set_record_choices(form, obj, request.user)
+    if escalation:
+        form.fields["purpose"].disabled = True
+        form.fields["reason"].required = True
+        field = form.fields["technician_id"]
+        field.queryset = field.queryset.exclude(pk=escalation.technician_id)
+        field.help_text = f"Replacing {escalation.technician.employee_id}. Choose a different technician."
     if task == "visit-review":
         form.fields["start"].widget.attrs.update({
             "data-appointment-overlap-url": reverse("portal-appointment-overlap"),
@@ -670,6 +692,8 @@ def workflow(request, task, pk):
             else:
                 post["approver_id"] = signer
                 post["signer_name"] = approvers[signer].name
+        if escalation:
+            post["purpose"] = escalation.purpose
         request.POST = post
         response = view(request, pk=pk, **kwargs)
         if response.status_code < 300:

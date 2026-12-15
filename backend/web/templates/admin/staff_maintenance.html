@@ -1,0 +1,25 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% if coverage %}
+  <p>{{ coverage.contract.company.name }} · {{ coverage.equipment.current_site.name }}</p>
+  <p>{{ coverage.internal_reference }} · {{ coverage.equipment }} · Due {{ coverage.next_service_due_date }}</p>
+  <p>Check existing jobs first. This creates an open AMC job for the displayed due date. You can then choose a technician.</p>
+  <form method="post">{% csrf_token %}
+    <input type="submit" value="Create job and continue">
+    <a href="{% url 'admin:web_amcequipmentcoverage_change' coverage.pk %}">View coverage</a>
+  </form>
+{% else %}
+  <p>Overdue equipment still awaiting assignment. This list reflects current assignments.</p>
+  <table id="result_list">
+    <thead><tr><th>Equipment</th><th>Customer / site</th><th>Due date</th><th>Days overdue</th><th>Action</th></tr></thead>
+    <tbody>
+    {% for c, days, link in rows %}
+      <tr><td><a href="{% url 'admin:web_amcequipmentcoverage_change' c.pk %}">{{ c.internal_reference }} · {{ c.equipment }}</a></td>
+      <td>{{ c.contract.company.name }} · {{ c.equipment.current_site.name }}</td>
+      <td>{{ c.next_service_due_date }}</td><td>{{ days }}</td>
+      <td>{% if link %}<a class="button" href="{{ link.1 }}">{{ link.0 }}</a>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="5">No overdue maintenance awaiting assignment.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}

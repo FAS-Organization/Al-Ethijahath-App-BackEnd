@@ -15,7 +15,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 from . import models as m
 from .models import Notification
 from .portal_admin import scoped
-from .staff_events import EXTRA, LINKS, OPERATIONS, SALES, change_url
+from .staff_events import EXTRA, LINKS, OPERATIONS, SALES, change_url, overdue_details
 
 
 def extra_links(request):
@@ -77,13 +77,13 @@ def personal(request):
     # Compare against the recipient's visible history before inbox filters or
     # pagination. Visit requests are linked by their canonical admin URL.
     newer = rows.filter(
-        event_type="visit_request", destination_path=OuterRef("destination_path"),
+        event_type=OuterRef("event_type"), destination_path=OuterRef("destination_path"),
     ).filter(
         Q(created_at__gt=OuterRef("created_at"))
         | Q(created_at=OuterRef("created_at"), pk__gt=OuterRef("pk"))
     )
     rows = rows.annotate(has_newer_visit=Case(
-        When(event_type="visit_request", then=Exists(newer)), default=False,
+        When(event_type__in=("visit_request", "amc_due"), then=Exists(newer)), default=False,
     ))
     # Check every linked record, including after a role or region change.
     linked = Q()
@@ -109,6 +109,8 @@ def personal(request):
 
 
 RECORD_LABELS = {
+    m.Region: "View region", m.AMCContract: "View contract",
+    m.AMCEquipmentCoverage: "View coverage",
     m.JobAssignment: "View assignment", m.ServiceAppointment: "View appointment",
     m.JobEquipment: "View service", m.ServiceJob: "View service request",
     m.Quotation: "View quotation", m.Invoice: "View invoice",
@@ -125,9 +127,34 @@ def shortcut(request, note, obj):
     user = request.user
     event = note.event_type
     task = purpose = None
+    if isinstance(obj, m.Region) and event == "amc_overdue":
+        if user.has_perm("web.view_amcequipmentcoverage"):
+            return "View overdue maintenance", reverse("staff-amc-overdue", args=[obj.pk])
+    if isinstance(obj, m.AMCEquipmentCoverage) and event == "amc_due":
+        if not note.has_newer_visit and note.event_key.endswith(f":{obj.pk}:{obj.next_service_due_date}"):
+            from .staff_maintenance import maintenance_action
+            return maintenance_action(user, obj)
     if isinstance(obj, m.JobAssignment):
-        if event == "assignment":
+        if event in ("assignment", "dispatch_due") and obj.status == "pending":
+            if (obj.job_equipment.status in ("completed", "cancelled")
+                    or obj.job_equipment.job.status in ("closed", "completed", "cancelled")):
+                return None
+            if event == "assignment" and note.recipient.notifications.filter(
+                event_key=f"staff:v2:remind:dispatch:{obj.pk}"
+            ).exists():
+                return None
             task, label = "assignment-respond", "Respond to assignment"
+        elif event == "dispatch_late" and obj.assigned_by_id == user.pk:
+            machine = obj.job_equipment
+            if (obj.status == "pending" and not obj.ended_at and not obj.responded_at
+                    and not hasattr(obj, "replacement_assignment")
+                    and machine.job.status != "completed" and not machine.completed_at
+                    and not machine.job.is_historical_import
+                    and task_available(user, "assign", machine)
+                    and scoped(m.JobEquipment.objects.all(), user).filter(pk=machine.pk).exists()):
+                return "Reassign technician", reverse(
+                    "portal-workflow", args=["assign", machine.pk], query={"escalation": note.pk}
+                )
         elif (event == "assignment_response" and obj.status == "declined"
               and obj.assigned_by_id == user.pk and not hasattr(obj, "replacement_assignment")):
             task, label, purpose = "assign", "Reassign technician", obj.purpose
@@ -157,7 +184,7 @@ def shortcut(request, note, obj):
 
 def prepare(request, rows):
     # Batch-load only the visible page. personal() has already scoped every link.
-    notes = list(rows.select_related("assignment__technician", "assignment__replacement_assignment",
+    notes = list(rows.select_related("appointment__technician", "assignment__technician", "assignment__replacement_assignment",
                                      "assignment__job_equipment__job", "quotation__job_equipment__job"))
     pending = {}
     for note in notes:
@@ -182,8 +209,16 @@ def prepare(request, rows):
                 note.record = obj
     for note in notes:
         obj = getattr(note, "record", None)
+        # Older reminders stored only the scheduled window. Enrich them for
+        # display if the appointment still represents the same schedule.
+        if (note.event_type == "visit_late" and isinstance(obj, m.ServiceAppointment)
+                and "\n" not in note.message and note.event_key.endswith(
+                    f":{obj.pk}:{obj.schedule_version}:{obj.scheduled_start.isoformat()}"
+                )):
+            note.message = overdue_details(obj, note.message, note.created_at)
         note.record_label = RECORD_LABELS.get(type(obj), "View record")
-        if (isinstance(obj, m.CustomerCompany) and obj.account_holder.account_status == "pending_approval"
+        if (note.event_type == "customer_registered" and isinstance(obj, m.CustomerCompany)
+                and obj.account_holder.account_status == "pending_approval"
                 and admin.site.get_model_admin(type(obj)).has_change_permission(request, obj)):
             note.record_label = "Review registration"
         if obj is not None:
