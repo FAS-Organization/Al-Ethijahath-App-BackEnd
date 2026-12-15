@@ -9,6 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 
+from web.failure_alerts import report_failures
 from web.models import (
     DocumentApproval,
     EmailApprovalSubmission,
@@ -246,6 +247,7 @@ def finalize(actor, kind, report):
 
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
+@report_failures
 @transaction.atomic
 def tablet(request, kind, pk):
     report, field = pending_report(kind, pk)
@@ -315,6 +317,7 @@ def tablet(request, kind, pk):
 
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
+@report_failures
 @transaction.atomic
 def verify_return(request, pk):
     row = get_object_or_404(EmailApprovalSubmission.objects.select_for_update(), pk=pk)
@@ -392,6 +395,7 @@ def require_assigned_technician(user, report):
 
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
+@report_failures
 @transaction.atomic
 def technician_signature(request, kind, pk):
     report, field = pending_report(kind, pk)

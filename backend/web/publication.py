@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from customer.ledger import staff_region
 from customer.pdf import render_pdf
 from customer.sharing import audit
+from .failure_alerts import generating, report_failures
 from .models import (
     DocumentTemplate,
     GeneratedDocument,
@@ -37,6 +38,7 @@ PUBLISHABLE_STATUSES = {
 }
 
 
+@report_failures
 @transaction.atomic
 def publish(actor, kind, pk):
     if kind not in SOURCES:
@@ -74,11 +76,12 @@ def publish(actor, kind, pk):
     )
     if existing:
         return existing
-    template = DocumentTemplate.objects.filter(is_active=True, document_type=kind).first()
-    if not template:
-        raise ValidationError(
-            "Configure an active document template for this type in Django admin."
-        )
+    with generating(source, region.pk, kind):
+        template = DocumentTemplate.objects.filter(is_active=True, document_type=kind).first()
+        if not template:
+            raise ValidationError(
+                "Configure an active document template for this type in Django admin."
+            )
     number = (
         getattr(source, "number", None)
         or f"{'INS' if kind=='inspection' else 'JCC'}-{machine.reference}-V{source.version}"
@@ -148,13 +151,14 @@ def publish(actor, kind, pk):
                 )
     if template.fixed_content.get("footer"):
         paragraphs.append(str(template.fixed_content["footer"]))
-    if evidence:
-        with evidence.signed_pdf.open("rb") as fp:
-            data = fp.read()
-        if hashlib.sha256(data).hexdigest() != evidence.signed_pdf_sha256:
-            raise ValidationError("Returned signed PDF differs from the verified evidence.")
-    else:
-        data = render_pdf(title, paragraphs, rows, signatures)
+    with generating(source, region.pk, kind):
+        if evidence:
+            with evidence.signed_pdf.open("rb") as fp:
+                data = fp.read()
+            if hashlib.sha256(data).hexdigest() != evidence.signed_pdf_sha256:
+                raise ValidationError("Returned signed PDF differs from the verified evidence.")
+        else:
+            data = render_pdf(title, paragraphs, rows, signatures)
     now = timezone.now()
     result = GeneratedDocument(
         **{field: source},
@@ -175,13 +179,14 @@ def publish(actor, kind, pk):
         published_at=now,
         sha256=hashlib.sha256(data).hexdigest(),
     )
-    result.full_clean()
-    result.file.save("document.pdf", ContentFile(data), save=False)
-    try:
-        result.save()
-    except Exception:
-        result.file.delete(save=False)
-        raise
+    with generating(source, region.pk, kind):
+        result.full_clean()
+        result.file.save("document.pdf", ContentFile(data), save=False)
+        try:
+            result.save()
+        except Exception:
+            result.file.delete(save=False)
+            raise
     audit(actor, "document.published", result, source_id=pk, sha256=result.sha256)
     return result
 

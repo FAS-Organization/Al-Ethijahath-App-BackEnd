@@ -9,13 +9,14 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models import F, Q
 from django.utils import timezone
 
-from web import models as m
+from web import commercial_alerts, models as m
 from web.portal_events import visit_window
 from web.staff_events import OPERATIONS, SALES, overdue_details, regional, send, technician
 from web.staff_maintenance import coverages, cycle, local_day, waiting
 
 
 DEFAULTS = {
+    "quotation_hours": 48, "expiry_catchup_hours": 168,
     "contract_days": [30, 15, 7], "maintenance_days": [7, 1],
     "assignment_hours": 12, "escalation_hours": 24, "appointment_hours": 24,
     "reschedule_hours": 24, "digest_hour": 0, "overdue_grace_minutes": 0,
@@ -61,6 +62,8 @@ class Command(BaseCommand):
             self.amc()
             self.dispatch()
             self.appointments()
+            commercial_alerts.commercial(self)
+            commercial_alerts.failures(self)
         self.stdout.write(("Would create" if self.preview else "Created") +
                           f" {sum(self.counts.values())} staff notifications")
         for name, count in sorted(self.counts.items()):

@@ -11,6 +11,7 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from rest_framework.decorators import api_view, permission_classes
+from web.failure_alerts import generating, report_failures
 from .permissions import IsCustomer
 from .records import invoices_for
 
@@ -77,6 +78,7 @@ def render_pdf(title, paragraphs, rows, signatures=()):
 
 @api_view(["GET"])
 @permission_classes([IsCustomer])
+@report_failures
 def statement(request):
     c = request.user.customer_company
     entries = []
@@ -102,11 +104,12 @@ def statement(request):
                 ]
             )
     rows = [["Date", "Invoice", "Entry", "Currency", "Amount"]] + sorted(entries)
-    data = render_pdf(
-        "Statement of account",
-        [c.name] + [f"Outstanding: {currency} {n:.2f}" for currency, n in sorted(totals.items())],
-        rows,
-    )
+    with generating(c, c.region_id, "account statement"):
+        data = render_pdf(
+            "Statement of account",
+            [c.name] + [f"Outstanding: {currency} {n:.2f}" for currency, n in sorted(totals.items())],
+            rows,
+        )
     response = HttpResponse(data, content_type="application/pdf")
     response["Content-Disposition"] = 'attachment; filename="statement-of-account.pdf"'
     response["Cache-Control"] = "private, no-store"

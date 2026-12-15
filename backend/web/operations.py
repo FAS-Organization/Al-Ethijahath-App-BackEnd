@@ -15,6 +15,7 @@ from customer.decisions import checked
 from customer.ledger import staff_region
 from customer.sharing import audit, value
 from . import models as m
+from web.failure_alerts import report_failures
 from .inspection_state import is_finalized_internal
 from .publication import publish
 
@@ -122,6 +123,7 @@ def remove_draft_invoice_content(request, pk, *, discard=False):
 
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
+@report_failures
 @transaction.atomic
 def issue(request, kind, pk):
     if kind not in ("invoice", "quotation"):
@@ -248,6 +250,7 @@ def finalize_internal_report(request, pk):
 
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
+@report_failures
 @transaction.atomic
 def submit_report(request, kind, pk):
     from customer.decisions import REPORTS, require_assigned_technician

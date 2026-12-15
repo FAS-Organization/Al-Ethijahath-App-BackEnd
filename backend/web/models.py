@@ -1756,6 +1756,11 @@ class Notification(Record):
         DISPATCH_LATE = "dispatch_late", "Unanswered assignment escalation"
         VISIT_DUE = "visit_due", "Upcoming appointment"
         VISIT_LATE = "visit_late", "Overdue appointment"
+        QUOTATION_EXPIRED = "quotation_expired", "Quotation expired"
+        INVOICE_NEEDED = "invoice_needed", "Completed job awaiting invoice"
+        COMPLETION_LATE = "completion_late", "Estimated completion overdue"
+        EMAIL_FAILED = "email_failed", "Customer email delivery failed"
+        DOCUMENT_FAILED = "document_failed", "Document generation failed"
 
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="notifications"

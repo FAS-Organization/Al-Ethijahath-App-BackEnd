@@ -3707,3 +3707,192 @@ class PortalTests(APITestCase):
         self.assertFalse(m.Notification.objects.filter(
             appointment=self.visit, event_key__contains=":attendance:",
         ).exists())
+
+    def commercial_fixture(self):
+        self.inbox_fixture()
+        self.peer.user.groups.set([Group.objects.get(name="Admin")])
+        self.browser.force_login(self.peer.user)
+        return self.assignment.job_equipment
+
+    def test_commercial_quote_deadlines(self):
+        self.commercial_fixture()
+        q = self.quote(self.report())
+        now = q.expires_at - timedelta(hours=48)
+        self.run_reminders(now - timedelta(seconds=1))
+        self.assertIn("quotation_reminder: 2", self.run_reminders(now, "--dry-run"))
+        self.staff_recipients("quotation_reminder")
+        self.run_reminders(now)
+        self.run_reminders(now)
+        self.staff_recipients("quotation_reminder", self.manager, self.sales)
+        self.staff_recipients("quotation_expired")
+        self.run_reminders(q.expires_at)
+        self.staff_recipients("quotation_expired", self.manager, self.peer)
+        with patch("django.utils.timezone.now", return_value=q.expires_at):
+            page = self.browser.get(self.inbox)
+            self.assertContains(page, "Quotation expired")
+            self.assertContains(page, "Create revision")
+        self.browser.force_login(self.sales.user)
+        self.assertContains(self.browser.get(self.inbox), "Awaiting customer response")
+
+    def test_commercial_ignored_quotes(self):
+        self.commercial_fixture()
+        q = self.quote(self.report())
+        self.run_reminders(q.expires_at + timedelta(days=8))
+        for status in ("approved", "superseded", "rejected", "draft"):
+            m.Quotation.objects.filter(pk=q.pk).update(status=status, decided_at=q.sent_at)
+            self.run_reminders(q.expires_at - timedelta(hours=1))
+            self.run_reminders(q.expires_at)
+        self.staff_recipients("quotation_reminder")
+        self.staff_recipients("quotation_expired")
+
+    def test_commercial_balance(self):
+        self.commercial_fixture()
+        inv = self.invoice()
+        now = timezone.now()
+        m.Payment.objects.create(invoice=inv, amount=Decimal("30"), paid_at=now, method="cash")
+        m.CreditNote.objects.create(invoice=inv, amount=Decimal("10"), number="CR",
+                                    reason="Adjustment", created_by=self.staff)
+        self.run_reminders(now + timedelta(days=1))
+        rows = self.staff_recipients("payment_overdue", self.manager, self.peer)
+        self.assertIn("SAR 60.00", rows.first().message)
+        with patch("django.utils.timezone.now", return_value=now + timedelta(days=1)):
+            self.assertContains(self.browser.get(self.inbox), "Record payment")
+        m.Payment.objects.create(invoice=inv, amount=Decimal("60"), paid_at=now, method="cash")
+        self.assertNotContains(self.browser.get(self.inbox), "Record payment")
+        rows.delete()
+        self.run_reminders(now + timedelta(days=2))
+        self.staff_recipients("payment_overdue")
+
+    def test_commercial_billing(self):
+        machine = self.commercial_fixture()
+        job = machine.job
+        now = timezone.now()
+        m.JobEquipment.objects.filter(pk=machine.pk).update(status="completed", completed_at=now)
+        m.ServiceJob.objects.filter(pk=job.pk).update(status="completed", job_type="amc")
+        self.run_reminders(now)
+        self.staff_recipients("invoice_needed")
+        m.ServiceJob.objects.filter(pk=job.pk).update(job_type="service")
+        self.run_reminders(now)
+        self.staff_recipients("invoice_needed", self.manager, self.peer)
+        self.assertContains(self.browser.get(self.inbox), "Create invoice")
+        m.Invoice.objects.create(company=self.co, region=self.r, job=job, currency="SAR",
+                                 due_date=now.date())
+        self.assertNotContains(self.browser.get(self.inbox), "Create invoice")
+
+    def test_commercial_eta(self):
+        machine = self.commercial_fixture()
+        now = timezone.now()
+        machines = m.JobEquipment.objects.filter(pk=machine.pk)
+        machines.update(estimated_completion=now)
+        self.run_reminders(now)
+        self.staff_recipients("completion_late")
+        self.run_reminders(now + timedelta(seconds=1))
+        self.staff_recipients("completion_late", self.manager, self.peer)
+        self.assertContains(self.browser.get(self.inbox), "Record progress")
+        machines.update(estimated_completion=now + timedelta(days=2))
+        self.assertNotContains(self.browser.get(self.inbox), "Record progress")
+        machines.update(status="completed", completed_at=now)
+        self.run_reminders(now + timedelta(days=3))
+        self.staff_recipients("completion_late", self.manager, self.peer)
+        self.assertFalse(m.Notification.objects.filter(recipient=self.owner, event_type="completion_late").exists())
+
+    def test_commercial_email(self):
+        from web.management.commands.process_portal import send_notice, send_quote
+        from web.publication import publish
+        self.commercial_fixture()
+        inv = self.invoice()
+        delivery = m.NotificationDelivery.objects.get(notification__invoice=inv, channel="email")
+        delivery.attempt_count = 3
+        delivery.save()
+        pdf = publish(self.staff, "quotation", self.quote(self.report()).pk)
+        row = m.QuoteEmailRequest.objects.create(document=pdf, recipient=self.owner.email, attempts=4)
+        with patch("web.management.commands.process_portal.EmailMessage.send", return_value=0):
+            send_notice(delivery.pk)
+            self.staff_recipients("email_failed")
+            m.NotificationDelivery.objects.filter(pk=delivery.pk).update(next_retry_at=None)
+            send_notice(delivery.pk)
+            self.staff_recipients("email_failed", self.peer)
+            send_quote(row.pk)
+        self.staff_recipients("email_failed", self.peer, self.peer)
+        self.run_reminders(timezone.now())
+        self.staff_recipients("email_failed", self.peer, self.peer)
+        self.assertContains(self.browser.get(self.inbox), "Email delivery failed")
+        self.peer.user.groups.set([Group.objects.get(name="Manager")])
+        self.assertNotContains(self.browser.get(self.inbox), "Email delivery failed")
+
+    def test_commercial_pdf(self):
+        from web.publication import publish
+        self.commercial_fixture()
+        inv = self.invoice()
+        with patch("web.publication.render_pdf", side_effect=OSError("hidden details")):
+            for _ in range(2):
+                with self.assertRaises(OSError):
+                    publish(self.staff, "invoice", inv.pk)
+        self.assertFalse(inv.pdfs.exists())
+        rows = self.staff_recipients("document_failed", self.peer)
+        self.assertNotIn("hidden details", rows.get().message)
+        pdf = publish(self.staff, "invoice", inv.pk)
+        m.GeneratedDocument.objects.filter(pk=pdf.pk).update(status="failed")
+        self.assertIn("document_failed: 1", self.run_reminders(timezone.now(), "--dry-run"))
+        self.run_reminders(timezone.now())
+        self.run_reminders(timezone.now())
+        self.staff_recipients("document_failed", self.peer, self.peer)
+
+    def test_commercial_failed_approval_rolls_back(self):
+        self.commercial_fixture()
+        report = self.report()
+        with patch("web.publication.render_pdf", side_effect=OSError("storage offline")):
+            with self.assertRaises(OSError):
+                self.signed(report)
+        report.refresh_from_db()
+        self.assertEqual(report.status, "pending_approval")
+        self.assertFalse(report.approvals.exists())
+        self.staff_recipients("document_failed", self.peer)
+
+    def test_commercial_statement_and_summary(self):
+        from zoneinfo import ZoneInfo
+        from web.management.commands.process_portal import publish_month
+        self.commercial_fixture()
+        self.client.force_authenticate(self.owner)
+        with patch("customer.pdf.render_pdf", side_effect=OSError("render failed")):
+            with self.assertRaises(OSError):
+                self.client.get(C + "billing/statement/")
+        self.staff_recipients("document_failed", self.peer)
+        coverage = self.reminder_coverage(2)
+        start = timezone.localdate().replace(day=1)
+        end = (start + timedelta(days=32)).replace(day=1)
+        with patch("web.management.commands.process_portal.render_pdf", side_effect=OSError()):
+            with self.assertRaises(OSError):
+                publish_month(coverage.contract, self.co, ZoneInfo(self.r.timezone), start, end)
+        self.assertFalse(m.AMCMonthlySummary.objects.filter(contract=coverage.contract).exists())
+        self.staff_recipients("document_failed", self.peer, self.peer)
+
+    def test_commercial_amc_pending_charges(self):
+        self.commercial_fixture()
+        draft, charges = self.draft_invoice_with_pending_charges()
+        m.ServiceJob.objects.filter(pk=draft.job_id).update(status="completed", job_type="amc")
+        self.run_reminders(timezone.now())
+        self.staff_recipients("invoice_needed")
+        draft.delete()
+        self.run_reminders(timezone.now())
+        self.staff_recipients("invoice_needed", self.manager, self.peer)
+        m.PendingServiceCharge.objects.filter(pk__in=[c.pk for c in charges]).update(
+            settled_offline_at=timezone.now(),
+        )
+        self.assertNotContains(self.browser.get(self.inbox), "Create invoice")
+
+    def test_commercial_global_and_region_restrictions(self):
+        machine = self.commercial_fixture()
+        self.remote.global_scope = True
+        self.remote.region = None
+        self.remote.save()
+        now = timezone.now()
+        m.JobEquipment.objects.filter(pk=machine.pk).update(estimated_completion=now - timedelta(hours=1))
+        self.run_reminders(now)
+        self.staff_recipients("completion_late", self.manager, self.peer, self.remote)
+        self.browser.force_login(self.remote.user)
+        self.assertContains(self.browser.get(self.inbox), "Estimated completion passed")
+        self.remote.global_scope = False
+        self.remote.region = self.j
+        self.remote.save()
+        self.assertNotContains(self.browser.get(self.inbox), "Estimated completion passed")

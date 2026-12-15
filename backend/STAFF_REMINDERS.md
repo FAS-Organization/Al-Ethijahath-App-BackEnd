@@ -54,3 +54,41 @@ due date. A rescheduled visit keeps its original due date. Review older records
 without either link before creating jobs. A repair/maintenance assignment in
 pending or accepted state removes that cycle from the list. Declining restores
 it. A completed cycle stays off the list. Inspection assignments do not count.
+
+## Commercial and operational alerts
+
+Apply web migration 0017. It updates notification choices only. Preview with
+`python manage.py process_staff_reminders --dry-run` before enabling the schedule.
+These are staff inbox messages. They do not send customer delay notices,
+issue invoices, change work status or retry an email.
+
+| Event | Recipients | First eligible run |
+| --- | --- | --- |
+| Sent quotation awaiting a decision | Manager and Sales Executive | Within 48 hours before expiry |
+| Quotation expired without a decision | Manager and Admin | From expiry until seven days after expiry (exclusive) |
+| Issued invoice with a positive balance | Manager and Admin | After the due date in the invoice region |
+| Completed job needing billing review | Manager and Admin | All remaining equipment complete, no draft or issued invoice |
+| Open work past estimated completion | Manager and Admin | After the recorded estimate |
+| Customer email failed | Admin | Fifth unsuccessful attempt in either outbound queue |
+| Document generation failed | Admin | During publication, or on discovery of a stored failed document |
+
+In STAFF_REMINDER_INTERVALS, quotation_hours defaults to 48 and
+expiry_catchup_hours to 168. Both accept positive integer hours up to 8760.
+The expiry window allows for scheduler downtime. The first run can include
+older unpaid invoices, completed work and exhausted delivery attempts.
+
+Billing review includes AMC work only when there is a published outstanding
+charge. For other jobs with charge records the same rule applies. A non-AMC
+job without charge records is flagged for review. No invoice is created
+automatically. Payment amounts are snapshots after posted payments and credits.
+Record links and actions require current permissions and scope.
+
+Each role includes eligible global employees. Technicians are excluded.
+Reminders are once per recipient and deadline, billing review once per job,
+and stored failure alerts once per queue or document record. PDF exceptions
+are grouped by source, kind and UTC day. A failed approval rolls back before
+its alert is written. Original errors still propagate to the caller.
+
+Run process_portal separately for customer delivery. Pending and cancelled
+messages do not trigger failure alerts. process_staff_reminders can recover
+exhausted attempts and stored failed documents without sending email.

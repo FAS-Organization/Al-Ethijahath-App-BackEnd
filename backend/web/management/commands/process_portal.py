@@ -14,6 +14,7 @@ from django.utils import timezone
 from customer.documents import pdfs
 from customer.notices import can_email, notify
 from customer.pdf import render_pdf
+from web.failure_alerts import generating, mail_result, report_failures
 from web.models import (
     AMCContract,
     AMCMonthlySummary,
@@ -154,6 +155,7 @@ def monthly():
             start = end
 
 
+@report_failures
 def publish_month(contract, c, tz, start, end):
     with transaction.atomic():
         snapshot, _ = AMCMonthlySummary.objects.get_or_create(contract=contract, month_start=start)
@@ -188,13 +190,14 @@ def publish_month(contract, c, tz, start, end):
         table = [["Date", "Site", "Equipment", "Reference"]] + [
             [v["date"], v["site"], v["equipment"]["name"], v["reference"]] for v in visits
         ]
-        snapshot.file.save(
-            "monthly-summary.pdf",
-            ContentFile(render_pdf("AMC monthly summary", [c.name, snapshot.summary], table)),
-            save=False,
-        )
-        snapshot.published_at = timezone.now()
-        snapshot.save()
+        with generating(contract, c.region_id, f"AMC summary {start:%Y-%m}"):
+            snapshot.file.save(
+                "monthly-summary.pdf",
+                ContentFile(render_pdf("AMC monthly summary", [c.name, snapshot.summary], table)),
+                save=False,
+            )
+            snapshot.published_at = timezone.now()
+            snapshot.save()
         notify(
             c,
             "amc_summary",
@@ -254,6 +257,7 @@ def send_quote(pk):
         except (SMTPException, OSError):
             pass
         row.save(update_fields=["attempts", "last_attempt_at", "sent_at"])
+        mail_result(row)
 
 
 def send_notice(pk):
@@ -295,6 +299,7 @@ def send_notice(pk):
                 None if count else timezone.now() + timedelta(minutes=5 * row.attempt_count)
             )
         row.save()
+        mail_result(row)
 
 
 class Command(BaseCommand):

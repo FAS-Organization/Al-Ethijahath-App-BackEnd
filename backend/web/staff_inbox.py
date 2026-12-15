@@ -65,6 +65,10 @@ def personal(request):
             audiences.append("sales")
         if audiences:
             audiences.append("both")
+            if "Admin" in groups:
+                audiences.append("admin")
+            if groups.intersection(("Manager", "Sales Executive")):
+                audiences.append("followup")
             # Keep the original role restriction even for global employees.
             if employee.global_scope:
                 pattern = r"^staff:v2:team:[0-9]+:(" + "|".join(audiences) + "):"
@@ -109,6 +113,7 @@ def personal(request):
 
 
 RECORD_LABELS = {
+    m.GeneratedDocument: "View document",
     m.Region: "View region", m.AMCContract: "View contract",
     m.AMCEquipmentCoverage: "View coverage",
     m.JobAssignment: "View assignment", m.ServiceAppointment: "View appointment",
@@ -127,6 +132,28 @@ def shortcut(request, note, obj):
     user = request.user
     event = note.event_type
     task = purpose = None
+    if event == "invoice_needed" and isinstance(obj, m.ServiceJob):
+        from .commercial_alerts import invoice_candidates
+        if (user.has_perm("web.add_invoice") and
+                invoice_candidates(obj.region, timezone.now()).filter(pk=obj.pk).exists()):
+            return "Create invoice", reverse("admin:web_invoice_add", query={
+                "company": obj.company_id, "job": obj.pk, "region": obj.region_id,
+                "currency": obj.region.currency,
+            })
+    if event == "completion_late" and isinstance(obj, m.JobEquipment):
+        if (obj.estimated_completion and obj.estimated_completion < timezone.now()
+                and not obj.completed_at and obj.job.status != "completed"
+                and note.event_key.endswith(":" + obj.estimated_completion.isoformat())):
+            task, label = "service-progress", "Record progress"
+    if event == "payment_overdue" and isinstance(obj, m.Invoice) and obj.is_overdue:
+        task, label = "invoice-pay", "Record payment"
+    if event == "quotation_expired" and isinstance(obj, m.Quotation):
+        if (obj.expires_at and (obj.is_expired or obj.status == "expired") and not hasattr(obj, "next_version")
+                and obj.job_equipment.job.status not in ("completed", "closed", "cancelled")
+                and obj.job_equipment.status not in ("completed", "cancelled")
+                and note.event_key.endswith(":" + obj.expires_at.isoformat())
+                and user.has_perm("web.change_quotation")):
+            task, label = "quotation-revision", "Create revision"
     if isinstance(obj, m.Region) and event == "amc_overdue":
         if user.has_perm("web.view_amcequipmentcoverage"):
             return "View overdue maintenance", reverse("staff-amc-overdue", args=[obj.pk])
@@ -217,6 +244,8 @@ def prepare(request, rows):
                 )):
             note.message = overdue_details(obj, note.message, note.created_at)
         note.record_label = RECORD_LABELS.get(type(obj), "View record")
+        if note.event_type == "invoice_needed":
+            note.record_label = "View job"
         if (note.event_type == "customer_registered" and isinstance(obj, m.CustomerCompany)
                 and obj.account_holder.account_status == "pending_approval"
                 and admin.site.get_model_admin(type(obj)).has_change_permission(request, obj)):
