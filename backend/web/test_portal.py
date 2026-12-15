@@ -3691,3 +3691,19 @@ class PortalTests(APITestCase):
         self.assertContains(manager.post(self.detail, data), "Reload to see the latest recorded times")
         v.refresh_from_db()
         self.assertEqual(v.actual_arrival, now)
+
+    def test_visit_attendance_no_assignment_submission(self):
+        from web.visit_attendance import button_token
+
+        self.attendance_fixture()
+        m.ServiceAppointment.objects.filter(pk=self.visit.pk).update(assignment=None)
+        self.visit.refresh_from_db()
+        for action in ("arrival", "departure"):
+            response = self.browser.post(self.stamp, {"visit": button_token(self.visit, action)})
+            self.assertRedirects(response, self.detail)
+        self.visit.refresh_from_db()
+        self.assertIsNone(self.visit.actual_arrival)
+        self.assertIsNone(self.visit.actual_end)
+        self.assertFalse(m.Notification.objects.filter(
+            appointment=self.visit, event_key__contains=":attendance:",
+        ).exists())

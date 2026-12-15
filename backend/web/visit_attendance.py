@@ -79,7 +79,7 @@ def record(request):
     visit = get_object_or_404(m.ServiceAppointment.objects.select_for_update(),
                               pk=pk, technician=profile)
     destination = redirect("admin:web_serviceappointment_change", visit.pk)
-    if (visit.schedule_version != version or visit.assignment_id != assignment_id
+    if (not assignment_id or visit.schedule_version != version or visit.assignment_id != assignment_id
             or visit.updated_at.isoformat() != revision):
         messages.warning(request, "This appointment has changed. Check the current visit details.")
         return destination
