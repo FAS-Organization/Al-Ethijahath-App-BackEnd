@@ -665,6 +665,10 @@ def workflow(request, task, pk):
             "data-appointment-overlap-url": reverse("portal-appointment-overlap"),
             "data-request-id": obj.pk,
         })
+    visit_warnings = []
+    if task == "assign":
+        from .assignment_visits import warnings_for
+        visit_warnings = list(warnings_for(request, obj, escalation))
     tablet = None
     if isinstance(form, Tablet):
         if not task_available(request.user, task, obj):
@@ -740,6 +744,7 @@ def workflow(request, task, pk):
             "form": form,
             "evidence": evidence,
             "tablet": tablet,
+            "visit_warnings": visit_warnings,
             "record_url": record_url,
             "task": task,
         },

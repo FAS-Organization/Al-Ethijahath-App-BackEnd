@@ -54,6 +54,11 @@ def assign(request, pk, *, pending_assignment=None):
     if previous:
         if previous.technician_id == tech.pk:
             return Response({"id": previous.pk, "status": previous.status})
+        if machine.appointments.filter(
+            assignment=previous, actual_arrival__isnull=False, actual_end=None,
+            status__in=("planned", "confirmed", "in_progress"),
+        ).exists():
+            raise ValidationError("Record departure for the active visit before reassigning.")
         previous.end_reason = value(serializers.CharField(max_length=1000), request.data, "reason")
         previous.status, previous.ended_at = "reassigned", timezone.now()
         previous.save(update_fields=["status", "end_reason", "ended_at", "updated_at"])

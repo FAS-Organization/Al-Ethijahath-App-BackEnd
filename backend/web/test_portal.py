@@ -4089,3 +4089,166 @@ class PortalTests(APITestCase):
         old, new = self.owner.notifications.filter(event_type="reschedule_decision").order_by("pk")
         self.check_mail_result(old, "cancelled")
         self.check_mail_result(new, "sent")
+
+    def handoff_assign(self, tech, purpose="inspection", code=201):
+        self.client.force_authenticate(self.manager.user)
+        return self.post(S + f"services/{self.assignment.job_equipment_id}/assign/", {
+            "technician_id": tech.pk, "purpose": purpose, "reason": "Shift change",
+        }, code)
+
+    def handoff_answer(self, pk, tech, status="accepted"):
+        self.client.force_authenticate(tech.user)
+        self.post(S + f"assignments/{pk}/respond/", {"status": status, "reason": "Unavailable"})
+
+    def test_handoff_warning_accept_and_manual_update(self):
+        visit = self.reliability_visit()
+        self.handoff_answer(self.assignment.pk, self.t1)
+        url = reverse("portal-workflow", args=["assign", visit.job_equipment_id])
+        page = self.browser.get(url)
+        self.assertContains(page, "Update appointment", count=1)
+        self.assertContains(page, self.edit_visit)
+        self.assertContains(page, 'data-visit-purpose="inspection"')
+        self.assertEqual(self.browser.post(url, {
+            "technician_id": self.t2.pk, "purpose": "inspection", "reason": "Shift change",
+        }).status_code, 302)
+        new = self.assignment.replacement_assignment
+        alerts = m.Notification.objects.filter(event_key__startswith="staff:v2:handoff:")
+        self.assertFalse(alerts.exists())
+        self.handoff_answer(new.pk, self.t2)
+        note = alerts.get()
+        self.assertEqual(note.recipient, self.manager.user)
+        self.assertEqual(note.appointment_id, visit.pk)
+        self.assertFalse(note.deliveries.exists())
+        visit.refresh_from_db()
+        self.assertEqual(visit.assignment_id, self.assignment.pk)
+        self.assertEqual(visit.technician, self.t1)
+        self.assertContains(self.browser.get(self.preview), "Update appointment")
+        self.assertContains(self.browser.get(self.inbox), "Update appointment")
+        payload = {"action": "open", "note": note.pk}
+        self.browser.force_login(self.peer.user)
+        self.assertEqual(self.browser.post(self.inbox, payload).status_code, 404)
+        self.browser.force_login(self.manager.user)
+        self.assertRedirects(self.browser.post(self.inbox, payload), self.edit_visit)
+        self.visit_data.update(assignment=new.pk, technician=self.t2.pk,
+                               attendance_revision=visit.updated_at.isoformat())
+        start = visit.scheduled_start
+        self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
+        visit.refresh_from_db()
+        self.assertEqual((visit.assignment_id, visit.technician_id, visit.scheduled_start),
+                         (new.pk, self.t2.pk, start))
+        self.assertNotContains(self.browser.get(self.inbox), "Update appointment")
+        self.assertTrue(self.owner.notifications.filter(event_type="visit_changed").exists())
+
+    def test_handoff_decline_and_second_replacement(self):
+        visit = self.reliability_visit()
+        new = self.handoff_assign(self.t2)["id"]
+        self.handoff_answer(new, self.t2, "declined")
+        alerts = m.Notification.objects.filter(event_key__startswith="staff:v2:handoff:")
+        self.assertFalse(alerts.exists())
+        again = self.handoff_assign(self.t1)["id"]
+        self.handoff_answer(again, self.t1)
+        self.assertEqual(alerts.get().appointment_id, visit.pk)
+        self.assertContains(self.browser.get(self.inbox), "Update appointment")
+        self.handoff_assign(self.t2)
+        self.assertNotContains(self.browser.get(self.inbox), "Update appointment")
+
+    def test_handoff_other_purpose_history_and_unlinked(self):
+        visit = self.reliability_visit()
+        other = self.handoff_assign(self.t2, "repair")["id"]
+        self.handoff_answer(other, self.t2)
+        self.assertFalse(m.Notification.objects.filter(event_key__startswith="staff:v2:handoff:").exists())
+        url = reverse("portal-workflow", args=["assign", visit.job_equipment_id])
+        for changes in ({"status": "completed"}, {"status": "cancelled"}, {"status": "missed"},
+                        {"status": "planned", "assignment": None},
+                        {"assignment": self.assignment, "scheduled_start": timezone.now()-timedelta(days=2),
+                         "scheduled_end": timezone.now()-timedelta(days=1)}):
+            m.ServiceAppointment.objects.filter(pk=visit.pk).update(**changes)
+            self.assertNotContains(self.browser.get(url), "Update appointment")
+
+    def test_handoff_protect_on_site_technician(self):
+        visit = self.reliability_visit()
+        self.handoff_answer(self.assignment.pk, self.t1)
+        m.ServiceAppointment.objects.filter(pk=visit.pk).update(actual_arrival=timezone.now())
+        self.handoff_assign(self.t2, code=400)
+        self.assignment.refresh_from_db()
+        self.assertEqual(self.assignment.status, "accepted")
+        m.ServiceAppointment.objects.filter(pk=visit.pk).update(actual_end=timezone.now())
+        self.handoff_assign(self.t2)
+
+    def test_handoff_issue_then_approve(self):
+        report = self.report()
+        self.signed(report)
+        quote = self.quote(report)
+        m.Quotation.objects.filter(pk=quote.pk).update(status="draft", sent_at=None, expires_at=None)
+        m.QuotationLine.objects.create(quotation=quote, category="part", description="Seal",
+                                        quantity=2, unit_price=25, line_total=50)
+        machine = report.job_equipment
+        m.JobEquipment.objects.filter(pk=machine.pk).update(status="inspection")
+        self.client.force_authenticate(self.staff)
+        self.post(S + f"billing/quotation/{quote.pk}/issue/", {
+            "expires_at": (timezone.now() + timedelta(days=7)).isoformat(),
+        })
+        machine.refresh_from_db()
+        self.assertEqual(machine.status, "awaiting_approval")
+        self.client.force_authenticate(self.owner)
+        self.post(C + f"quotations/{quote.pk}/decision/", {
+            "version": 1, "decision": "approved", "purchase_order": image(),
+        }, fmt="multipart")
+        machine.refresh_from_db()
+        self.assertEqual(machine.status, "quotation_approved")
+
+    def test_handoff_legacy_inspection_approval(self):
+        report = self.report()
+        self.signed(report)
+        quote = self.quote(report)
+        rows = m.JobEquipment.objects.filter(pk=quote.job_equipment_id)
+        rows.update(status="inspection")
+        self.client.force_authenticate(self.owner)
+        self.post(C + f"quotations/{quote.pk}/decision/", {
+            "version": 1, "decision": "approved", "purchase_order": image(),
+        }, fmt="multipart")
+        self.assertEqual(rows.get().status, "quotation_approved")
+
+    def test_handoff_quote_preserves_progress(self):
+        from customer.decisions import sync_quotation_work
+        quote = self.quote(self.report())
+        rows = m.JobEquipment.objects.filter(pk=quote.job_equipment_id)
+        for stage in ("not_started", "scheduled", "awaiting_parts", "in_progress",
+                      "on_hold", "completed", "cancelled"):
+            rows.update(status=stage)
+            for quote.status in ("sent", "approved", "rejected"):
+                sync_quotation_work(quote)
+                self.assertEqual(rows.get().status, stage)
+        rows.update(status="awaiting_approval")
+        quote.status = "rejected"
+        sync_quotation_work(quote)
+        self.assertEqual(rows.get().status, "quotation")
+        m.ServiceJob.objects.filter(pk=quote.job_equipment.job_id).update(status="closed")
+        quote.status = "approved"
+        sync_quotation_work(quote)
+        self.assertEqual(rows.get().status, "quotation")
+
+    def test_handoff_maintenance_and_repair_same_dispatcher(self):
+        self.inbox_fixture()
+        old = self.handoff_assign(self.t1, "repair")["id"]
+        self.handoff_answer(old, self.t1)
+        ids = []
+        for days, purpose in enumerate(("maintenance", "repair"), 1):
+            start = timezone.now() + timedelta(days=days)
+            ids.append(m.ServiceAppointment.objects.create(
+                assignment_id=old, job_equipment=self.assignment.job_equipment, technician=self.t1,
+                purpose=purpose, status="confirmed", scheduled_start=start,
+                scheduled_end=start + timedelta(hours=1),
+            ).pk)
+        self.browser.force_login(self.manager.user)
+        page = self.browser.get(reverse("portal-workflow", args=["assign", self.assignment.job_equipment_id]))
+        self.assertContains(page, 'data-visit-purpose="repair"', count=2)
+        new = self.handoff_assign(self.t2, "repair")["id"]
+        self.handoff_answer(new, self.t2)
+        notes = self.manager.user.notifications.filter(event_key__startswith="staff:v2:handoff:")
+        self.assertCountEqual(notes.values_list("appointment_id", flat=True), ids)
+        m.ServiceAppointment.objects.filter(pk=ids[0]).update(status="cancelled")
+        # The header also includes the bell preview. Count only table actions.
+        page = self.browser.get(self.inbox)
+        self.assertContains(page, 'value="open">Update appointment</button>', count=1)
+        self.assertContains(page, 'value="open">View appointment</button>', count=1)

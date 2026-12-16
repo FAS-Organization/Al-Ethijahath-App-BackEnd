@@ -11,7 +11,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 
-from customer.decisions import checked
+from customer.decisions import checked, sync_quotation_work
 from customer.ledger import staff_region
 from customer.sharing import audit, value
 from . import models as m
@@ -187,6 +187,8 @@ def issue(request, kind, pk):
     record.number = record.number or next_number(record.region, kind)
     checked(record)
     document = publish(request.user, kind, pk)
+    if kind == "quotation":
+        sync_quotation_work(record)
     audit(request.user, kind + ".issued", record, document=document.pk)
     return Response(
         {"id": record.pk, "number": record.number, "status": record.status, "document": document.pk}

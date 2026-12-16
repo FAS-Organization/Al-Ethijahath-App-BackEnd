@@ -56,6 +56,9 @@ def personal(request):
         rows = rows.exclude(event_key__startswith="staff:v2:fallback:")
     groups = set(user.groups.values_list("name", flat=True))
     employee = getattr(user, "employee", None)
+    from .assignment_visits import can_update
+    if not can_update(user, groups):
+        rows = rows.exclude(event_key__startswith="staff:v2:handoff:")
     visible = ~Q(event_key__startswith="staff:v2:team:")
     if employee and "Technician" not in groups:
         audiences = []
@@ -244,6 +247,10 @@ def prepare(request, rows):
                 )):
             note.message = overdue_details(obj, note.message, note.created_at)
         note.record_label = RECORD_LABELS.get(type(obj), "View record")
+        if isinstance(obj, m.ServiceAppointment) and note.event_key.startswith("staff:v2:handoff:"):
+            from .assignment_visits import needs_update
+            if needs_update(request, note, obj):
+                note.record_label = "Update appointment"
         if note.event_type == "invoice_needed":
             note.record_label = "View job"
         if (note.event_type == "customer_registered" and isinstance(obj, m.CustomerCompany)

@@ -2,6 +2,7 @@
 {% load static %}
 {% block extrahead %}
     {{ block.super }}
+    {% if visit_warnings %}<script defer src="{% static 'web/assignment-visits.js' %}"></script>{% endif %}
     <script defer src="{% static 'web/signature-pad.js' %}"></script>
     {% if task == "visit-review" %}{{ form.media }}{% endif %}
 {% endblock %}
@@ -55,6 +56,17 @@
         {% else %}
             {{ form.as_p }}
         {% endif %}
+        {% for item in visit_warnings %}
+            <section data-visit-purpose="{{ item.purpose }}" data-current="{{ item.current }}" role="status">
+                <ul class="messagelist"><li class="warning">
+                    <strong>Existing {{ item.visit.get_purpose_display }} appointment #{{ item.visit.pk }}</strong>
+                    <br>{{ item.window }}
+                    <br>Reassigning the work leaves this booking unchanged.
+                    Please update the appointment after the replacement technician accepts the assignment.
+                    <br><a href="{% url 'admin:web_serviceappointment_change' item.visit.pk %}" target="_blank" rel="noopener">Update appointment</a>
+                </li></ul>
+            </section>
+        {% endfor %}
         <div class="submit-row"><input type="submit" class="default" value="{{ title }}"></div>
     </form>
 {% endif %}

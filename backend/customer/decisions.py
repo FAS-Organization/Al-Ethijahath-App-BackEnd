@@ -51,14 +51,30 @@ def quote_for(company, pk, version):
     return q
 
 
+def sync_quotation_work(q):
+    """Only advance early work stages for the current issued version."""
+    changes = {
+        "sent": (("inspection", "quotation"), "awaiting_approval"),
+        "approved": (("inspection", "quotation", "awaiting_approval"), "quotation_approved"),
+        "rejected": (("awaiting_approval",), "quotation"),
+    }
+    if q.status not in changes or Quotation.objects.filter(
+        job_equipment_id=q.job_equipment_id, version__gt=q.version
+    ).exclude(status="draft").exists():
+        return
+    stages, target = changes[q.status]
+    JobEquipment.objects.filter(
+        pk=q.job_equipment_id, status__in=stages, completed_at=None, job__is_historical_import=False,
+    ).exclude(job__status__in=("completed", "closed", "cancelled")).update(
+        status=target, updated_at=timezone.now()
+    )
+
+
 def decide(actor, q, event, reason=""):
     checked(event)
     q.status, q.decided_at, q.rejection_reason = event.decision, timezone.now(), reason
     checked(q)
-    if q.status == "approved":
-        JobEquipment.objects.filter(
-            pk=q.job_equipment_id, status__in=["quotation", "awaiting_approval"]
-        ).update(status="quotation_approved")
+    sync_quotation_work(q)
     audit(actor, "quotation." + q.status, q, version=q.version, method=event.method)
     return Response(
         {"id": q.pk, "status": q.status, "version": q.version, "decided_at": q.decided_at}

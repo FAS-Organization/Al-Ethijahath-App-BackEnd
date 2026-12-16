@@ -128,6 +128,18 @@ def workflow_event(actor, action, obj):
             text += f" Reason: {obj.decline_reason}"
         send(actor, obj, [obj.assigned_by], "assignment_response", key,
              f"Assignment {obj.status} · {obj.job_equipment.reference}", text)
+        if action == "assignment.accepted" and obj.previous_assignment_id and obj.assigned_by_id:
+            from .assignment_visits import can_update, outstanding
+            from .portal_events import visit_window
+
+            if can_update(obj.assigned_by):
+                for visit in outstanding(obj.previous_assignment):
+                    send(actor, visit, [obj.assigned_by], "visit_changed",
+                         f"handoff:{obj.pk}:{visit.pk}",
+                         f"Appointment review · {obj.job_equipment.reference}",
+                         f"{obj.technician.employee_id} accepted assignment #{obj.pk}. "
+                         f"Review appointment #{visit.pk} · {visit_window(visit)}. "
+                         "Check availability and update the linked assignment and technician.")
     elif action == "customer.registered":
         title = "New customer registration"
         message = f"{obj.name} is awaiting account approval."
