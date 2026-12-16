@@ -1339,6 +1339,7 @@ class AppointmentForm(forms.ModelForm):
         # Django admin wraps the change POST in a transaction. Hold the same
         # appointment lock used when customers request a new date.
         current = m.ServiceAppointment.objects.select_for_update().get(pk=self.instance.pk)
+        self.previous_visit = current
         revision = cleaned.get("attendance_revision")
         if revision and revision != current.updated_at.isoformat():
             raise ValidationError("This appointment has changed. Reload to see the latest recorded times.")
@@ -1409,6 +1410,9 @@ class AppointmentAdmin(WorkflowAdmin):
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
+        if change:
+            from .portal_events import customer_visit_changed
+            customer_visit_changed(form.previous_visit, obj)
         if form.previous_schedule is not None:
             record_schedule_change(request.user, obj, form.previous_schedule, source="admin")
 

@@ -3896,3 +3896,196 @@ class PortalTests(APITestCase):
         self.remote.region = self.j
         self.remote.save()
         self.assertNotContains(self.browser.get(self.inbox), "Estimated completion passed")
+
+    def reliability_visit(self):
+        self.inbox_fixture()
+        self.browser.force_login(self.manager.user)
+        start = (timezone.now() + timedelta(days=5)).replace(hour=9, minute=0, second=0, microsecond=0)
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=self.assignment.job_equipment, assignment=self.assignment,
+            technician=self.t1, purpose="inspection", status="planned",
+            scheduled_start=start, scheduled_end=start + timedelta(hours=1),
+        )
+        self.edit_visit = reverse("admin:web_serviceappointment_change", args=[visit.pk])
+        self.visit_data = {
+            "job_equipment": visit.job_equipment_id, "technician": self.t1.pk,
+            "assignment": self.assignment.pk, "purpose": "inspection", "status": "planned",
+            "scheduled_start": start.strftime("%Y-%m-%dT%H:%M:%S"),
+            "scheduled_end": visit.scheduled_end.strftime("%Y-%m-%dT%H:%M:%S"),
+            "schedule_version": 1,
+        }
+        return visit
+
+    def check_mail_result(self, note, expected):
+        from web.management.commands.process_portal import send_notice
+        delivery = note.deliveries.get()
+        before = len(mail.outbox)
+        send_notice(delivery.pk)
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, expected)
+        self.assertEqual(len(mail.outbox), before + int(expected == "sent"))
+
+    def test_reliability_admin_time_and_upcoming(self):
+        from web.management.commands.process_portal import reminders
+        visit = self.reliability_visit()
+        m.ReminderPolicy.objects.update_or_create(
+            region=self.r, reminder_type="upcoming_service", defaults={"days_offset": -10, "is_enabled": True},
+        )
+        reminders()
+        old = self.owner.notifications.get(event_type="upcoming_service")
+        start = visit.scheduled_start + timedelta(days=2)
+        self.visit_data.update(scheduled_start=start.strftime("%Y-%m-%dT%H:%M:%S"),
+                               scheduled_end=(start + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"))
+        self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
+        self.check_mail_result(old, "cancelled")
+        self.check_mail_result(self.owner.notifications.get(event_type="appointment_scheduled"), "cancelled")
+        note = self.owner.notifications.get(event_type="visit_changed")
+        self.assertIn(visit.scheduled_start.strftime("%d %B %Y"), note.message)
+        self.assertIn(start.strftime("%d %B %Y"), note.message)
+        self.check_mail_result(note, "sent")
+        reminders()
+        self.check_mail_result(self.owner.notifications.exclude(pk=old.pk).get(event_type="upcoming_service"), "sent")
+        self.visit_data.update(schedule_version=2)
+        self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
+        self.assertEqual(self.owner.notifications.filter(event_type="visit_changed").count(), 1)
+
+    def test_reliability_technician_and_cancellation(self):
+        from customer.notices import notices_for
+        self.reliability_visit()
+        self.visit_data.update(technician=self.t2.pk, assignment="")
+        self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
+        change = self.owner.notifications.get(event_type="visit_changed")
+        self.assertIn("technician", change.message)
+        self.assertEqual(notices_for(self.co)[0]["category"], "schedule")
+        self.assertNotIn(self.t2.user.email, change.message)
+        self.visit_data.update(status="cancelled")
+        self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
+        cancel = self.owner.notifications.get(title="Appointment cancelled")
+        self.check_mail_result(change, "cancelled")
+        self.check_mail_result(cancel, "sent")
+        self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
+        self.assertEqual(self.owner.notifications.filter(title="Appointment cancelled").count(), 1)
+
+    def test_reliability_alternative_and_confirmation(self):
+        from web.management.commands.process_portal import eligible
+        visit = self.reliability_visit()
+        alt = visit.scheduled_start + timedelta(days=2)
+        pk = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                       {"date": str((alt - timedelta(days=1)).date()), "reason": "Closed"}, 201)["id"]
+        url = reverse("portal-workflow", args=["visit-review", pk])
+        self.assertEqual(self.browser.post(url, {"action": "alternative", "date": str(alt.date())}).status_code, 302)
+        note = self.owner.notifications.get(event_type="reschedule_decision")
+        self.assertTrue(eligible(note))
+        self.post(C + f"reschedules/{pk}/respond/", {"action": "accept_alternative"})
+        self.check_mail_result(note, "cancelled")
+        self.assertEqual(self.browser.post(url, {
+            "action": "confirm", "start": alt.strftime("%Y-%m-%dT%H:%M:%S"),
+            "end": (alt + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"),
+        }).status_code, 302)
+        self.assertFalse(self.owner.notifications.filter(event_type="visit_changed").exists())
+        confirmation = self.owner.notifications.get(title="Visit rescheduled")
+        self.assertTrue(eligible(confirmation))
+        self.visit_data.update(schedule_version=2, status="cancelled",
+                               scheduled_start=alt.strftime("%Y-%m-%dT%H:%M:%S"),
+                               scheduled_end=(alt + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"))
+        self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
+        self.check_mail_result(confirmation, "cancelled")
+
+    def test_reliability_withdrawn_proposal(self):
+        visit = self.reliability_visit()
+        day = visit.scheduled_start.date()
+        pk = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                       {"date": str(day + timedelta(days=1)), "reason": "Closed"}, 201)["id"]
+        url = reverse("portal-workflow", args=["visit-review", pk])
+        for days in (2, 3):
+            self.assertEqual(self.browser.post(url, {
+                "action": "alternative", "date": str(day + timedelta(days=days)),
+            }).status_code, 302)
+        old, new = self.owner.notifications.filter(event_type="reschedule_decision").order_by("pk")
+        self.check_mail_result(old, "cancelled")
+        self.post(C + f"reschedules/{pk}/respond/", {"action": "withdraw"})
+        self.check_mail_result(new, "cancelled")
+
+    def test_reliability_live_balance_and_settlement(self):
+        from web.management.commands.process_portal import reminders
+        first, second = self.invoice(), self.invoice("INV-2")
+        day = timezone.localdate() - timedelta(days=4)
+        m.Invoice.objects.filter(pk__in=[first.pk, second.pk]).update(issue_date=day, due_date=day)
+        m.ReminderPolicy.objects.update_or_create(
+            region=self.r, reminder_type="payment_overdue", defaults={"days_offset": 1, "is_enabled": True},
+        )
+        reminders()
+        for inv, amount in ((first, 70), (second, 100)):
+            m.Payment.objects.create(invoice=inv, amount=Decimal(amount), method="cash", paid_at=timezone.now())
+        m.CreditNote.objects.create(invoice=first, number="CN-R", amount=Decimal("10"),
+                                    reason="Discount", created_by=self.staff)
+        notes = self.owner.notifications.filter(event_type="payment_overdue")
+        self.check_mail_result(notes.get(invoice=first), "sent")
+        self.assertIn("SAR 20.00", mail.outbox[-1].body)
+        self.assertIn("SAR 100", notes.get(invoice=first).message)
+        self.check_mail_result(notes.get(invoice=second), "cancelled")
+
+    def test_reliability_pdf_failure_and_recovery(self):
+        from django.core.management.base import CommandError
+        from web.management.commands import process_portal as worker
+        from web.publication import publish
+        self.commercial_fixture()
+        invoice = self.invoice()
+        pdf = publish(self.staff, "quotation", self.quote(self.report()).pk)
+        row = m.QuoteEmailRequest.objects.create(document=pdf, recipient=self.owner.email)
+        end = timezone.localdate().replace(day=1) - timedelta(days=1)
+        for name in ("PLAN-A", "PLAN-B"):
+            m.AMCContract.objects.create(company=self.co, contract_number=name, status="active",
+                                         start_date=end.replace(day=1), end_date=end)
+        render = worker.render_pdf
+
+        def fail_one(title, paragraphs, table):
+            if "PLAN-A" in paragraphs[-1]:
+                raise OSError("simulated failure")
+            return render(title, paragraphs, table)
+
+        with patch.object(worker, "render_pdf", side_effect=fail_one), self.assertLogs(worker.logger, "ERROR"):
+            with self.assertRaisesMessage(CommandError, "summary=1"):
+                call_command("process_portal")
+        row.refresh_from_db()
+        self.assertIsNotNone(row.sent_at)
+        self.assertEqual(self.owner.notifications.get(invoice=invoice).deliveries.get().status, "sent")
+        self.staff_recipients("document_failed", self.peer)
+        self.assertEqual(m.AMCMonthlySummary.objects.get().contract.contract_number, "PLAN-B")
+        call_command("process_portal")
+        self.assertEqual(m.AMCMonthlySummary.objects.count(), 2)
+        self.assertEqual(len([msg for msg in mail.outbox if msg.attachments]), 1)
+
+    def test_reliability_worker_continues_after_errors(self):
+        from django.core.management.base import CommandError
+        from web.management.commands import process_portal as worker
+        first, second = self.invoice(), self.invoice("INV-2")
+        failed = self.owner.notifications.get(invoice=first).deliveries.get()
+        send = worker.send_notice
+
+        def fail_one(pk):
+            if pk == failed.pk:
+                raise RuntimeError("simulated error")
+            return send(pk)
+
+        with patch.object(worker, "monthly", side_effect=RuntimeError("stage failure")), \
+                patch.object(worker, "send_notice", side_effect=fail_one), self.assertLogs(worker.logger, "ERROR"):
+            with self.assertRaisesMessage(CommandError, "monthly=1, notice=1"):
+                call_command("process_portal")
+        self.assertEqual(self.owner.notifications.get(invoice=second).deliveries.get().status, "sent")
+        failed.refresh_from_db()
+        self.assertEqual(failed.status, "pending")
+
+    def test_reliability_decline_then_new_request(self):
+        from web.management.commands.process_portal import eligible
+        visit = self.reliability_visit()
+        for days in (1, 2):
+            pk = self.post(C + f"appointments/{visit.pk}/reschedule/", {
+                "date": str(visit.scheduled_start.date() + timedelta(days=days)), "reason": "Closed",
+            }, 201)["id"]
+            url = reverse("portal-workflow", args=["visit-review", pk])
+            self.assertEqual(self.browser.post(url, {"action": "reject"}).status_code, 302)
+            self.assertTrue(eligible(self.owner.notifications.filter(event_type="reschedule_decision").latest("pk")))
+        old, new = self.owner.notifications.filter(event_type="reschedule_decision").order_by("pk")
+        self.check_mail_result(old, "cancelled")
+        self.check_mail_result(new, "sent")

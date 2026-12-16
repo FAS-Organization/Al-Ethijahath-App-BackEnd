@@ -15,7 +15,7 @@ def category(event):
         return "quotations"
     if event.startswith("report_") or event == "amc_summary":
         return "reports"
-    if event in ("upcoming_service", "reschedule_decision", "appointment_scheduled"):
+    if event in ("upcoming_service", "reschedule_decision", "appointment_scheduled", "visit_changed"):
         return "schedule"
     return "services"
 

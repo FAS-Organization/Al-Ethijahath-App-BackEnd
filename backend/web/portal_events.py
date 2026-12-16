@@ -121,6 +121,46 @@ def appointment_scheduled(sender, instance, created, raw=False, **kwargs):
     )
 
 
+def customer_visit_changed(before, visit):
+    """Only admin edits. Request reviews already send a reschedule decision."""
+    machine = visit.job_equipment
+    job = machine.job
+    active = ("planned", "confirmed")
+    now = timezone.now()
+    if (job.is_historical_import or visit.actual_arrival or visit.actual_end
+            or before.actual_arrival or before.actual_end):
+        return
+    # Never copy the previous customer's details to a different account.
+    same_company = before.job_equipment.job.company_id == job.company_id
+    moved = (before.scheduled_start, before.scheduled_end) != (
+        visit.scheduled_start, visit.scheduled_end
+    )
+    new_tech = before.technician_id != visit.technician_id
+    if visit.status == "cancelled":
+        if before.status not in active or before.scheduled_end <= now or not same_company:
+            return
+        title = "Appointment cancelled"
+        body = (f"Your {before.get_purpose_display().lower()} appointment for service "
+                f"{before.job_equipment.reference} on {visit_window(before)} has been cancelled.")
+    elif visit.status in active and visit.scheduled_start > now:
+        if not (moved or new_tech or before.status != visit.status
+                or before.purpose != visit.purpose or before.job_equipment_id != machine.pk):
+            return
+        title = "Appointment updated"
+        body = (f"Your {visit.get_purpose_display().lower()} appointment for service "
+                f"{machine.reference} is {visit.get_status_display().lower()} "
+                f"for {visit_window(visit)}.")
+        if moved and same_company and before.status in active:
+            body += f" Previously scheduled for {visit_window(before)}."
+        if new_tech and same_company:
+            body += " Your technician assignment has changed. See the appointment for details."
+    else:
+        return
+    notify(job.company, "visit_changed",
+           f"appointment:{visit.pk}:{visit.status}:{visit.updated_at.isoformat()}:{visit.schedule_version}",
+           title, body, "/maintenance", appointment=visit)
+
+
 @receiver(post_save, sender=ServiceUpdate)
 def progress_recorded(sender, instance, created, raw=False, **kwargs):
     if raw or not created or instance.visibility != "customer":
