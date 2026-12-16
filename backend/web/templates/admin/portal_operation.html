@@ -9,6 +9,25 @@
 {% block content %}
 <p>{{ record_label }}</p>
 {% if record_url %}<p><a href="{{ record_url }}">Back to record</a></p>{% endif %}
+{% if task == "rental-review" %}
+    <h2>Rental availability</h2>
+    <table>
+        <thead><tr><th>Equipment</th><th>Requested</th><th>Available now</th></tr></thead>
+        <tbody>
+            {% for line in rental_lines %}
+                <tr>
+                    <td>{{ line.name_snapshot }}</td><td>{{ line.quantity }}</td>
+                    <td>{% if line.item.region_id != object.region_id or not line.item.is_active %}
+                        <strong>Unavailable</strong>
+                    {% elif line.item.available < line.quantity %}
+                        <strong>{{ line.item.available }} — insufficient stock</strong>
+                    {% else %}{{ line.item.available }}{% endif %}</td>
+                </tr>
+            {% empty %}<tr><td colspan="3">No items in this order.</td></tr>{% endfor %}
+        </tbody>
+    </table>
+    <p>Confirming deducts the requested quantities. If any item is unavailable, the whole order stays pending. Declining leaves stock unchanged.</p>
+{% endif %}
 {% if tablet %}
     <p>Job equipment {{ tablet.reference }} · Report version {{ tablet.version }}</p>
     {% if tablet.pdf_url %}

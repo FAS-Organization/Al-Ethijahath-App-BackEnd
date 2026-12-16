@@ -1886,7 +1886,9 @@ class PortalTests(APITestCase):
         self.client.force_authenticate(self.staff)
         self.post(S + f"rentals/{o['order_id']}/review/", {"status": "confirmed"})
         item.refresh_from_db()
-        self.assertEqual(item.available, 2)
+        self.assertEqual(item.available, 0)
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.get(C + "rentals/").data["items"], [])
         self.client.force_authenticate(self.other)
         self.assertFalse(self.client.get(C + "rentals/").data["orders"])
 
@@ -4252,3 +4254,83 @@ class PortalTests(APITestCase):
         page = self.browser.get(self.inbox)
         self.assertContains(page, 'value="open">Update appointment</button>', count=1)
         self.assertContains(page, 'value="open">View appointment</button>', count=1)
+
+    def rental_request(self, *items):
+        data = {"items": [{"id": item.code, "quantity": qty} for item, qty in items]}
+        return self.post(C + "rentals/", data, 201)["order_id"]
+
+    def test_rental_stock_two_customers_and_duplicate_review(self):
+        item = m.RentalItem.objects.create(region=self.r, name="Generator", code="gen", available=5)
+        first = self.rental_request((item, 4))
+        second_owner, _, _ = self.company("second-renter", self.r)
+        self.client.force_authenticate(second_owner)
+        second = self.rental_request((item, 4))
+        item.refresh_from_db()
+        self.assertEqual(item.available, 5)
+        self.client.force_authenticate(self.staff)
+        self.post(S + f"rentals/{first}/review/", {"status": "confirmed"})
+        self.post(S + f"rentals/{first}/review/", {"status": "confirmed"}, 400)
+        err = self.post(S + f"rentals/{second}/review/", {"status": "confirmed"}, 400)
+        self.assertIn("Requested 4, available 1", err["message"])
+        self.assertEqual(m.RentalOrder.objects.get(pk=second).status, "processing")
+        self.assertFalse(second_owner.notifications.filter(event_type="rental_decision").exists())
+        self.post(S + f"rentals/{second}/review/", {"status": "rejected", "reason": "No stock"})
+        self.client.force_authenticate(second_owner)
+        self.assertEqual(self.client.get(C + "rentals/").data["items"][0]["available"], 1)
+        event = m.AuditEvent.objects.get(action="rental.confirmed", record_id=str(first))
+        self.assertEqual(event.changes["stock"], [
+            {"item_id": item.pk, "before": 5, "quantity": 4, "after": 1}
+        ])
+
+    def test_rental_stock_admin_multi_item_recheck(self):
+        self.inbox_fixture()
+        a = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=3)
+        b = m.RentalItem.objects.create(region=self.r, name="Lift", code="lift", available=2)
+        pk = self.rental_request((a, 2), (b, 2))
+        url = reverse("portal-workflow", args=["rental-review", pk])
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(url), "Available now")
+        m.RentalItem.objects.filter(pk=b.pk).update(available=1)
+        data = {"status": "confirmed", "reason": ""}
+        self.assertContains(self.browser.post(url, data), "Requested 2, available 1")
+        a.refresh_from_db()
+        self.assertEqual(a.available, 3)
+        m.RentalItem.objects.filter(pk=b.pk).update(available=2, is_active=False)
+        self.assertContains(self.browser.post(url, data), "Lift is inactive")
+        m.RentalItem.objects.filter(pk=b.pk).update(is_active=True)
+        self.assertEqual(self.browser.post(url, data).status_code, 302)
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual((a.available, b.available), (1, 0))
+
+    def test_rental_stock_stale_catalog_form_and_manual_restock(self):
+        item = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill",
+                                           category="Tools", available=5)
+        pk = self.rental_request((item, 4))
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("admin:web_rentalitem_change", args=[item.pk])
+        self.assertContains(browser.get(url), 'name="original_available" value="5"')
+        self.client.force_authenticate(self.staff)
+        self.post(S + f"rentals/{pk}/review/", {"status": "confirmed"})
+        data = {"name": "Drill", "category": "Tools", "available": 5,
+                "original_available": 5, "is_active": "on"}
+        self.assertContains(browser.post(url, data), "Rental stock changed")
+        item.refresh_from_db()
+        self.assertEqual(item.available, 1)
+        data["original_available"] = 1
+        self.assertEqual(browser.post(url, data).status_code, 302)
+        item.refresh_from_db()
+        self.assertEqual(item.available, 5)
+
+    def test_rental_stock_rollback_on_notification_error(self):
+        item = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=3)
+        pk = self.rental_request((item, 2))
+        from customer.rentals import record_outcome
+        with patch("customer.rentals.notify", side_effect=RuntimeError("test failure")):
+            with self.assertRaises(RuntimeError):
+                record_outcome(self.staff, pk, "confirmed", "")
+        item.refresh_from_db()
+        self.assertEqual(item.available, 3)
+        self.assertEqual(m.RentalOrder.objects.get(pk=pk).status, "processing")
+        self.assertFalse(m.AuditEvent.objects.filter(action="rental.confirmed").exists())

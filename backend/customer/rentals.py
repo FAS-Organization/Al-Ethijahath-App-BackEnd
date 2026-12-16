@@ -83,6 +83,39 @@ def rentals(request):
     return Response(order_data(order), status=201)
 
 
+def _deduct_stock(order):
+    """Called with the pending order locked inside record_outcome's transaction."""
+    quantities = dict(order.items.select_for_update().order_by("item_id").values_list(
+        "item_id", "quantity"
+    ))
+    if not quantities:
+        raise ValidationError("An empty rental order cannot be confirmed.")
+    # Lock shared items in the same order even when customers list them differently.
+    items = list(RentalItem.objects.select_for_update().filter(
+        pk__in=quantities, region_id=order.region_id
+    ).order_by("pk"))
+    if len(items) != len(quantities):
+        raise ValidationError("Some items are no longer in the order's region.")
+    errors = []
+    changes = []
+    for item in items:
+        requested = quantities[item.pk]
+        if not item.is_active:
+            errors.append(f"{item.name} is inactive. This order cannot be confirmed.")
+        elif item.available < requested:
+            errors.append(
+                f"Insufficient stock for {item.name}. Requested {requested}, available {item.available}."
+            )
+        changes.append({"item_id": item.pk, "before": item.available,
+                        "quantity": requested, "after": item.available - requested})
+    if errors:
+        raise ValidationError(errors)
+    for item in items:
+        item.available -= quantities[item.pk]
+        item.save(update_fields=["available", "updated_at"])
+    return changes
+
+
 @transaction.atomic
 def record_outcome(user, pk, status, reason):
     order = get_object_or_404(RentalOrder.objects.select_for_update(), pk=pk)
@@ -91,6 +124,7 @@ def record_outcome(user, pk, status, reason):
         raise ValidationError("Choose a pending order and a valid outcome.")
     if status == "rejected" and not reason.strip():
         raise ValidationError("Enter a decline reason.")
+    changes = {"stock": _deduct_stock(order)} if status == "confirmed" else {}
     order.status, order.reviewed_by, order.reviewed_at, order.reason = (
         status,
         user,
@@ -98,7 +132,7 @@ def record_outcome(user, pk, status, reason):
         reason.strip(),
     )
     order.save(update_fields=["status", "reviewed_by", "reviewed_at", "reason", "updated_at"])
-    audit(user, "rental." + status, order)
+    audit(user, "rental." + status, order, **changes)
     outcome = "confirmed" if status == "confirmed" else "declined"
     message = f"Your rental order RNT-{order.pk} has been {outcome}."
     if status == "rejected":

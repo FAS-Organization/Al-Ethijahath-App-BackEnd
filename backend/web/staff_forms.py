@@ -745,6 +745,8 @@ def workflow(request, task, pk):
             "evidence": evidence,
             "tablet": tablet,
             "visit_warnings": visit_warnings,
+            "rental_lines": obj.items.select_related("item").order_by("item_id")
+            if task == "rental-review" else None,
             "record_url": record_url,
             "task": task,
         },

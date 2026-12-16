@@ -957,8 +957,37 @@ class InvoiceLineAdmin(CommercialLineAdmin):
         return fields
 
 
+class RentalStockForm(forms.ModelForm):
+    original_available = forms.IntegerField(required=False, widget=forms.HiddenInput)
+
+    class Meta:
+        model = m.RentalItem
+        fields = "__all__"
+        help_texts = {
+            "available": "Units available now. Confirmation deducts stock automatically. "
+                         "Add returned units here once they are ready to rent again.",
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.initial["original_available"] = self.instance.available
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.instance.pk:
+            # Admin change POST runs in a transaction. A stale edit to any field
+            # would otherwise save the old quantity over a recent confirmation.
+            current = m.RentalItem.objects.select_for_update().get(pk=self.instance.pk)
+            if current.available != cleaned.get("original_available"):
+                raise ValidationError("Rental stock changed. Reload the item before saving.")
+        return cleaned
+
+
 class RentalItemAdmin(ScopedAdmin):
-    fields = ("region", "name", "code", "category", "description", "icon", "available", "is_active")
+    form = RentalStockForm
+    fields = ("region", "name", "code", "category", "description", "icon", "available",
+              "original_available", "is_active")
     list_display = ("name", "region", "category", "available", "is_active")
     list_filter = ("region", "is_active")
     search_fields = ("name", "code")
