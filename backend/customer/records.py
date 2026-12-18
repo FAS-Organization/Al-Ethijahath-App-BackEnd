@@ -192,7 +192,7 @@ def equipment_for(c):
         coverages[cv.equipment_id].append(
             {
                 **fields(cv, "id", "start_date", "end_date", "next_service_due_date"),
-                "contract": fields(cv.contract, "contract_number"),
+                "contract": fields(cv.contract, "id", "contract_number"),
             }
         )
     history = defaultdict(list)

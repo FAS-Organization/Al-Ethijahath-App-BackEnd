@@ -4001,6 +4001,27 @@ class PortalTests(APITestCase):
         self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
         self.assertEqual(self.owner.notifications.filter(title="Appointment cancelled").count(), 1)
 
+    def test_schedule_confirmation_history(self):
+        visit = self.reliability_visit()
+        start = visit.scheduled_start + timedelta(days=3)
+        end = start + timedelta(hours=1)
+        path = C + f"appointments/{visit.pk}/reschedule/"
+        body = {"date": str(start.date()), "reason": "Closed"}
+        self.post(path, {**body, "schedule_version": -1}, 400)
+        pk = self.post(path, body, 201)["id"]
+        url = reverse("portal-workflow", args=["visit-review", pk])
+        self.assertEqual(self.browser.post(url, {
+            "action": "confirm", "start": start.strftime("%Y-%m-%dT%H:%M:%S"),
+            "end": end.strftime("%Y-%m-%dT%H:%M:%S"),
+        }).status_code, 302)
+        visit.refresh_from_db()
+        expected = (visit.scheduled_start.isoformat(), visit.scheduled_end.isoformat())
+        m.ServiceAppointment.objects.filter(pk=visit.pk).update(
+            scheduled_start=start + timedelta(days=1), scheduled_end=end + timedelta(days=1))
+        rows = self.client.get(C + "maintenance/").data["reschedule_requests"]
+        row = next(r for r in rows if r["id"] == pk)
+        self.assertEqual((row["confirmed_start"], row["confirmed_end"]), expected)
+
     def test_reliability_alternative_and_confirmation(self):
         from web.management.commands.process_portal import eligible
         visit = self.reliability_visit()
@@ -4013,6 +4034,8 @@ class PortalTests(APITestCase):
         self.assertTrue(eligible(note))
         feed = self.client.get(C + "notifications/").data
         self.assertTrue(next(n for n in feed["notifications"] if n["id"] == note.pk)["requires_action"])
+        self.post(C + f"reschedules/{pk}/respond/", {
+            "action": "accept_alternative", "alternative_date": "2001-01-01"}, 400)
         self.post(C + f"reschedules/{pk}/respond/", {"action": "accept_alternative"})
         feed = self.client.get(C + "notifications/").data
         self.assertFalse(next(n for n in feed["notifications"] if n["id"] == note.pk)["requires_action"])

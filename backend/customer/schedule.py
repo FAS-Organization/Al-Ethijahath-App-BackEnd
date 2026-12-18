@@ -14,6 +14,7 @@ from web.appointment_schedule import (
 from web.models import (
     AMCEquipmentCoverage,
     AMCMonthlySummary,
+    AuditEvent,
     JobEquipment,
     JobCompletionCard,
     RescheduleRequest,
@@ -26,13 +27,46 @@ from .records import fields, inspections_for, quotes_for, visit_row
 from .sharing import audit, value
 
 
-def row_data(r):
+def confirmed_windows(ids):
+    # A later change to the same visit must not rewrite earlier confirmations.
+    events = AuditEvent.objects.filter(
+        action="visit.rescheduled", model_label=ServiceAppointment._meta.label,
+        record_id__in=[str(pk) for pk in ids],
+    ).values_list("record_id", "changes")
+    return {
+        (pk, change["reschedule_request_id"]): (
+            change["scheduled_start"]["to"], change["scheduled_end"]["to"]
+        )
+        for pk, change in events if change.get("reschedule_request_id")
+    }
+
+
+def can_accept(r):
+    v = r.appointment
+    return bool(
+        r.status == "alternative" and not r.alternative_accepted_at
+        and r.alternative_date
+        and r.alternative_date > timezone.localdate(timezone=ZoneInfo(v.job_equipment.job.region.timezone))
+        and v.schedule_version == r.appointment_version
+        and v.status in ("planned", "confirmed") and not v.actual_arrival and not v.actual_end
+    )
+
+
+def row_data(r, windows=None):
+    start = end = None
+    if r.status == "accepted":
+        if windows is None:
+            windows = confirmed_windows([r.appointment_id])
+        start, end = windows.get((str(r.appointment_id), r.pk), (None, None))
     m = r.appointment.job_equipment
     return {
         **fields(r, "id", "appointment_id", "original_start", "reason", "alternative_date"),
         "reference": m.reference,
         "equipment_id": m.equipment_id,
         "requested_date": r.proposed_date,
+        "confirmed_start": start,
+        "confirmed_end": end,
+        "can_accept_alternative": can_accept(r),
         "submitted_at": r.created_at,
         "responded_at": r.reviewed_at,
         "notes": r.decision_notes,
@@ -60,9 +94,16 @@ def schedule(request):
         )
     )
     appointments, requests, last = [], [], {}
+    windows = confirmed_windows(v.pk for v in visits if any(
+        r.status == "accepted" for r in v.reschedule_requests.all()
+    ))
     for v in visits:
-        appointments.append({**visit_row(v), "has_completion_card": v.job_equipment_id in approved})
-        requests.extend(row_data(r) for r in v.reschedule_requests.all())
+        appointments.append({
+            **visit_row(v),
+            "amc_coverage_id": v.job_equipment.amc_coverage_id,
+            "has_completion_card": v.job_equipment_id in approved,
+        })
+        requests.extend(row_data(r, windows) for r in v.reschedule_requests.all())
         if (
             v.purpose == "maintenance"
             and v.status == "completed"
@@ -139,7 +180,7 @@ def schedule(request):
             "related_services": [
                 {
                     **fields(
-                        m, "equipment_id", "reference", "status", "completed_at", "started_at"
+                        m, "equipment_id", "amc_coverage_id", "reference", "status", "completed_at", "started_at"
                     ),
                     "site_id": m.job.site_id,
                     "date": m.completed_at or m.started_at or m.created_at,
@@ -211,6 +252,8 @@ def request_date(request, pk):
         or v.reschedule_requests.filter(status__in=OPEN).exists()
     ):
         raise ValidationError("This visit already has a request or cannot be rescheduled.")
+    if request.data.get("schedule_version", v.schedule_version) != v.schedule_version:
+        raise ValidationError("The visit changed. Refresh your schedule and try again.")
     d = value(serializers.DateField(), request.data, "date")
     reason = value(serializers.CharField(max_length=2000), request.data, "reason")
     tz = ZoneInfo(v.job_equipment.job.region.timezone)
@@ -246,15 +289,12 @@ def respond(request, pk):
     action = request.data.get("action")
     if action == "withdraw":
         r.status = "withdrawn"
-    elif (
-        action == "accept_alternative"
-        and r.status == "alternative"
-        and r.alternative_date
-        and r.alternative_date
-        > timezone.localdate(timezone=ZoneInfo(r.appointment.job_equipment.job.region.timezone))
-        and r.appointment.schedule_version == r.appointment_version
-    ):
-        r.alternative_accepted_at = r.alternative_accepted_at or timezone.now()
+    elif action == "accept_alternative":
+        r.appointment = ServiceAppointment.objects.select_for_update().get(pk=r.appointment_id)
+        offered = str(r.alternative_date)
+        if not can_accept(r) or request.data.get("alternative_date", offered) != offered:
+            raise ValidationError("This alternative is unavailable. Refresh your schedule.")
+        r.alternative_accepted_at = timezone.now()
     else:
         raise ValidationError("Choose an available action.")
     r.save(update_fields=["status", "alternative_accepted_at", "updated_at"])
@@ -293,6 +333,7 @@ def review(request, pk):
             start <= timezone.now()
             or end <= start
             or timezone.localdate(start, timezone=tz) != date
+            or v.actual_arrival or v.actual_end
             or v.status not in ("planned", "confirmed")
         ):
             raise ValidationError("Confirm an exact future time on the agreed date.")
@@ -314,10 +355,10 @@ def review(request, pk):
                 "updated_at",
             ]
         )
-        if previous_times != (start, end):
-            record_schedule_change(
-                request.user, v, previous_times, source="api", request_id=r.pk,
-            )
+        # Save the confirmed window even when an alternative restores the original slot.
+        record_schedule_change(
+            request.user, v, previous_times, source="api", request_id=r.pk,
+        )
         r.status = "accepted"
     else:
         r.status = "rejected"
