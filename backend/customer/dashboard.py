@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from web.models import ServiceAppointment
 from .documents import archive
 from .notices import notices_for
+from .pending_actions import customer_actions
 from .permissions import IsCustomer
 from .records import charges_for, effective_coverage, invoices_for, jobs_for, quotes_for
 
@@ -19,6 +20,7 @@ def dashboard(request):
     c = request.user.customer_company
     tz = ZoneInfo(c.region.timezone if c.region_id else "Asia/Riyadh")
     today = timezone.localdate(timezone=tz)
+    actions = customer_actions(c)
     covered = set(effective_coverage(c).values_list("equipment_id", flat=True))
     active = []
     counts = Counter()
@@ -78,6 +80,8 @@ def dashboard(request):
     return Response(
         {
             "companyName": c.name,
+            "currency": c.region.currency if c.region_id else "SAR",
+            "pending_actions": list(actions.values()),
             "equipment": [
                 {
                     "id": e.pk,
@@ -116,7 +120,7 @@ def dashboard(request):
                     "totalMinor": minor(q["total"]),
                 }
                 for q in quotes_for(c)
-                if q["status"] == "sent"
+                if ("quotation", q["id"]) in actions
             ],
             "pendingServiceCharges": charges_for(c),
             "invoices": [
@@ -153,7 +157,7 @@ def dashboard(request):
                     "read": bool(n["read_at"]),
                     "tone": "warning" if n["requires_action"] else "normal",
                 }
-                for n in notices_for(c)
+                for n in notices_for(c, actions)
             ],
         }
     )

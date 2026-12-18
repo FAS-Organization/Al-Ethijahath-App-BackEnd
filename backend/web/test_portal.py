@@ -1994,6 +1994,39 @@ class PortalTests(APITestCase):
             fmt="multipart",
         )
 
+    def test_customer_pending_actions_follow_records_and_deduplicate_notices(self):
+        from customer.notices import notices_for, notify
+        from customer.pending_actions import customer_actions
+
+        report = self.report()
+        quote = self.quote(report)
+        for key in ("first", "second"):
+            notify(self.co, "quotation_reminder", key, "Review", "", "/quotations", quotation=quote)
+        actions = customer_actions(self.co)
+        self.assertIn(("inspectionreport", report.pk), actions)
+        self.assertIn(("quotation", quote.pk), actions)
+        rows = [n for n in notices_for(self.co, actions) if n["category"] == "quotations"]
+        self.assertEqual(sum(n["requires_action"] for n in rows), 1)
+        self.co.account_holder.notifications.update(read_at=timezone.now())
+        self.assertEqual(sum(n["requires_action"] for n in notices_for(self.co)
+                             if n["category"] == "quotations"), 1)
+        m.Quotation.objects.filter(pk=quote.pk).update(status="approved", decided_at=timezone.now())
+        m.InspectionReport.objects.filter(pk=report.pk).update(purpose="internal")
+        self.assertNotIn(("inspectionreport", report.pk), customer_actions(self.co))
+        self.assertFalse(any(n["requires_action"] for n in notices_for(self.co)))
+
+    def test_customer_pending_completion_card_is_scoped_without_publishing_pdf(self):
+        machine, tech = self.machine_and_technician()
+        card = m.JobCompletionCard.objects.create(
+            job_equipment=machine, technician=tech, completed_at=timezone.now(), status="pending_approval",
+        )
+        for route in ("dashboard/", "notifications/"):
+            actions = self.client.get(C + route).data["pending_actions"]
+            self.assertIn(("jobcompletioncard", card.pk), [(a["kind"], a["id"]) for a in actions])
+        self.assertEqual(self.client.get(C + "dashboard/").data["documents"], [])
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(C + "notifications/").data["pending_actions"], [])
+
     def test_admin_cannot_mark_work_completed_outside_completion_card_approval(self):
         machine, tech = self.machine_and_technician()
         job = machine.job
@@ -3978,7 +4011,11 @@ class PortalTests(APITestCase):
         self.assertEqual(self.browser.post(url, {"action": "alternative", "date": str(alt.date())}).status_code, 302)
         note = self.owner.notifications.get(event_type="reschedule_decision")
         self.assertTrue(eligible(note))
+        feed = self.client.get(C + "notifications/").data
+        self.assertTrue(next(n for n in feed["notifications"] if n["id"] == note.pk)["requires_action"])
         self.post(C + f"reschedules/{pk}/respond/", {"action": "accept_alternative"})
+        feed = self.client.get(C + "notifications/").data
+        self.assertFalse(next(n for n in feed["notifications"] if n["id"] == note.pk)["requires_action"])
         self.check_mail_result(note, "cancelled")
         self.assertEqual(self.browser.post(url, {
             "action": "confirm", "start": alt.strftime("%Y-%m-%dT%H:%M:%S"),

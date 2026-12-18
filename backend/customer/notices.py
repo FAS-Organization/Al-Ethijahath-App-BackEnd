@@ -5,6 +5,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
 from web.models import ContactPreferences, Notification, NotificationDelivery
+from .pending_actions import customer_actions, notice_action_key
 from .permissions import IsCustomer
 
 
@@ -49,10 +50,12 @@ def notify(c, event, key, title, message, destination, **related):
     return note
 
 
-def notices_for(c):
+def notices_for(c, actions=None):
+    actions = customer_actions(c) if actions is None else actions
+    seen = set()
     result = []
     for n in c.account_holder.notifications.exclude(event_key__startswith="staff:").select_related(
-        "invoice__job__site",
+        "document", "invoice__job__site",
         "quotation__job_equipment__job__site",
         "appointment__job_equipment__job__site",
         "job_equipment__job__site",
@@ -63,19 +66,22 @@ def notices_for(c):
             if n.invoice.company_id != c.pk or n.invoice.status == "draft":
                 continue
             ref, site = n.invoice.number, n.invoice.job.site.name
-            action = n.event_type == "payment_overdue" and n.invoice.is_overdue
         if n.quotation_id:
             machine = n.quotation.job_equipment
             if n.quotation.status == "draft":
                 continue
             ref = n.quotation.number
-            action = n.quotation.status == "sent" and not n.quotation.is_expired
         if n.appointment_id:
             machine = n.appointment.job_equipment
         if machine:
             if machine.job.company_id != c.pk:
                 continue
             ref, site = ref or machine.reference, machine.job.site.name
+        key = notice_action_key(n)
+        record = actions.get(key)
+        action = bool(record and key not in seen and record.get("event_key", n.event_key) == n.event_key)
+        if action:
+            seen.add(key)
         result.append(
             {
                 "id": n.pk,
@@ -112,7 +118,8 @@ def notifications(request, pk=None):
             rows.filter(read_at=None).update(read_at=timezone.now())
         else:
             raise serializers.ValidationError("Choose an individual notification to mark unread.")
-    items = notices_for(c)
+    actions = customer_actions(c)
+    items = notices_for(c, actions)
     return Response(
-        {"notifications": items, "unread_count": sum(n["read_at"] is None for n in items)}
+        {"notifications": items, "pending_actions": list(actions.values()), "unread_count": sum(n["read_at"] is None for n in items)}
     )
