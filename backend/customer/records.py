@@ -109,6 +109,7 @@ def jobs_for(c):
                     v
                     for v in m.appointments.all()
                     if v.scheduled_start > timezone.now() and v.status in ("planned", "confirmed")
+                    and not v.actual_arrival and not v.actual_end
                 ),
                 key=lambda v: v.scheduled_start,
             )

@@ -2949,6 +2949,80 @@ class PortalTests(APITestCase):
             "reschedule_request_id": r["id"],
         })
 
+    def test_audit_same_number_notices_identify_each_revision(self):
+        q = self.quote(self.report())
+        old = q.pk
+        m.Quotation.objects.filter(pk=old).update(status="superseded")
+        q.pk = None
+        q.previous_version_id = old
+        q.version = 2
+        q.save(force_insert=True)
+        rows = self.client.get(C + "notifications/").data["notifications"]
+        self.assertEqual(
+            {n["destination_path"] for n in rows if n["event_type"] == "quotation_sent"},
+            {f"/quotations?quotation={old}", f"/quotations?quotation={q.pk}"},
+        )
+
+    def test_audit_early_arrival_skips_to_next_visit(self):
+        machine, tech = self.machine_and_technician()
+        now = timezone.now()
+        def visit(hours):
+            return m.ServiceAppointment.objects.create(
+                job_equipment=machine, technician=tech, purpose="repair", status="confirmed",
+                scheduled_start=now + timedelta(hours=hours),
+                scheduled_end=now + timedelta(hours=hours + 1),
+            )
+
+        first, second = visit(1), visit(4)
+
+        def upcoming():
+            return self.client.get(C + "services/").data["jobs"][0]["machines"][0]["next_appointment"]
+
+        self.assertEqual(upcoming()["id"], first.pk)
+        m.ServiceAppointment.objects.filter(pk=first.pk).update(actual_arrival=now)
+        self.assertEqual(upcoming()["id"], second.pk)
+        visits = self.client.get(C + "maintenance/").data["appointments"]
+        arrived = next(v for v in visits if v["id"] == first.pk)
+        self.assertTrue(arrived["has_arrived"])
+        self.assertFalse(arrived["can_reschedule"])
+        m.ServiceAppointment.objects.filter(pk=second.pk).update(actual_arrival=now, actual_end=now)
+        self.assertIsNone(upcoming())
+
+    def test_audit_company_identity_and_password_refresh(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        def login(password):
+            return client.post(A + "login/", {"email": self.owner.email, "password": password}, format="json").json()
+
+        old = login("Test-462!word")
+        self.assertEqual(old["user"]["company_name"], self.co.name)
+        client.credentials(HTTP_AUTHORIZATION="Bearer " + old["access"])
+        self.assertEqual(client.patch(C + "profile/", {"name": "Updated Company"}, format="json").status_code, 200)
+        self.assertEqual(client.get(A + "me/").data["company_name"], "Updated Company")
+        new_password = "Something!2026-542"
+        result = client.post(C + "account/password/", {
+            "current_password": "Test-462!word", "new_password": new_password,
+        }, format="json")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(client.get(A + "me/").status_code, 401)
+        client.credentials()
+        self.assertEqual(client.post(A + "refresh/", {"refresh": old["refresh"]}).status_code, 401)
+        fresh = login(new_password)
+        self.assertEqual(client.post(A + "refresh/", {"refresh": fresh["refresh"]}).status_code, 200)
+
+    def test_audit_chat_uses_invoice_units_without_changing_billing(self):
+        from customer.chat import context
+
+        charges = [{"balanceMinor": 15025, "currency": "SAR"}, {"balanceMinor": 1, "currency": "SAR"}]
+        with patch("customer.chat.charges_for", return_value=charges):
+            data = context(self.co)
+        self.assertEqual(data["charges_awaiting_invoice"], [
+            {"amount": "150.25", "currency": "SAR"}, {"amount": "0.01", "currency": "SAR"},
+        ])
+        self.assertEqual(charges[0]["balanceMinor"], 15025)
+        self.assertFalse(data["balances_by_currency"])
+
     def test_ledger_statement_dashboard_and_chat_agree(self):
         from customer.chat import context
 

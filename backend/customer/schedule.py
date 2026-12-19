@@ -100,6 +100,8 @@ def schedule(request):
     for v in visits:
         appointments.append({
             **visit_row(v),
+            "has_arrived": bool(v.actual_arrival),
+            "has_ended": bool(v.actual_end),
             "amc_coverage_id": v.job_equipment.amc_coverage_id,
             "has_completion_card": v.job_equipment_id in approved,
         })

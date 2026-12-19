@@ -91,6 +91,9 @@ def notices_for(c, actions=None):
             ref, site = ref or machine.reference, machine.job.site.name
         key = notice_action_key(n)
         destination = n.destination_path
+        # Revisions can share a number. Resolve historical notices without rewriting them.
+        if n.quotation_id and category(n.event_type) == "quotations":
+            destination = f"/quotations?quotation={n.quotation_id}"
         if category(n.event_type) == "schedule":
             destination = "/maintenance?tab=schedule"
             if n.appointment_id and n.appointment.job_equipment.equipment.company_id == c.pk:
