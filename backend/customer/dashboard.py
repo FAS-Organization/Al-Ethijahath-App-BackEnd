@@ -1,17 +1,55 @@
-from collections import Counter
+from datetime import datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from django.db.models import Count, Exists, Max, OuterRef, Prefetch, Subquery
+from django.db.models.functions import TruncMonth
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from web.models import ServiceAppointment
+from web.models import JobEquipment, Quotation, RescheduleRequest, ServiceAppointment, ServiceUpdate
 from .documents import archive
 from .notices import notices_for
-from .pending_actions import customer_actions
+from .pending_actions import customer_actions, issued_balances
 from .permissions import IsCustomer
-from .records import charges_for, effective_coverage, invoices_for, jobs_for, quotes_for
+from .records import charges_for, effective_coverage
+
+
+def active_jobs(company):
+    # Load only open work. Keep a job with no machines distinct from one
+    # whose machines have all been completed or cancelled.
+    latest = ServiceUpdate.objects.filter(
+        job_equipment_id=OuterRef("pk"), visibility="customer"
+    ).order_by("-event_at", "-pk")
+    machines = JobEquipment.objects.exclude(status__in=["completed", "cancelled"]).annotate(
+        last_update=Subquery(latest.values("event_at")[:1])
+    ).select_related("equipment__equipment_type").prefetch_related(
+        Prefetch("quotations", queryset=Quotation.objects.filter(status="approved"),
+                 to_attr="approved_quotes")
+    )
+    jobs = company.jobs.exclude(status__in=["closed", "completed", "cancelled"]).annotate(
+        has_machines=Exists(JobEquipment.objects.filter(job_id=OuterRef("pk")))
+    ).select_related("site").prefetch_related(
+        Prefetch("machines", queryset=machines, to_attr="open_machines")
+    ).order_by("-pk")
+    for job in jobs:
+        if not job.has_machines:
+            yield {
+                "id": str(job.pk), "equipment": "", "site": job.site.name,
+                "status": job.status, "damage": job.description, "work": "",
+                "updatedAt": job.created_at,
+            }
+        for machine in job.open_machines:
+            yield {
+                "id": machine.reference,
+                "equipment": machine.equipment_snapshot.get("equipment_type", machine.equipment.equipment_type.name),
+                "site": job.site.name,
+                "status": machine.status,
+                "damage": machine.reported_issue,
+                "work": machine.approved_quotes[0].customer_summary if machine.approved_quotes else "",
+                "updatedAt": machine.last_update or job.created_at,
+            }
 
 
 @api_view(["GET"])
@@ -20,59 +58,36 @@ def dashboard(request):
     c = request.user.customer_company
     tz = ZoneInfo(c.region.timezone if c.region_id else "Asia/Riyadh")
     today = timezone.localdate(timezone=tz)
-    actions = customer_actions(c)
+    issued = list(issued_balances(c))
+    actions = customer_actions(c, issued=issued)
     covered = set(effective_coverage(c).values_list("equipment_id", flat=True))
-    active = []
-    counts = Counter()
-    last = {}
-    for j in jobs_for(c):
-        for m in j["machines"]:
-            if m["completed_at"]:
-                day = timezone.localdate(m["completed_at"], timezone=tz)
-                counts[day.strftime("%Y-%m")] += 1
-                key = m["equipment"]["id"]
-                last[key] = max(day, last.get(key, day))
-            if j["status"] not in ("completed", "closed", "cancelled") and m["status"] not in (
-                "completed",
-                "cancelled",
-            ):
-                active.append(
-                    {
-                        "id": m["reference"],
-                        "equipment": m["equipment"]["equipment_type"],
-                        "site": j["site"]["name"],
-                        "status": m["status"],
-                        "damage": m["reported_issue"],
-                        "work": m["planned_work"],
-                        "updatedAt": (
-                            m["updates"][0]["event_at"] if m["updates"] else j["created_at"]
-                        ),
-                    }
-                )
-        if not j["machines"] and j["status"] not in ("closed", "completed", "cancelled"):
-            active.append(
-                {
-                    "id": str(j["id"]),
-                    "equipment": "",
-                    "site": j["site"]["name"],
-                    "status": j["status"],
-                    "damage": j["description"],
-                    "work": "",
-                    "updatedAt": j["created_at"],
-                }
-            )
-    history = []
+    completed = JobEquipment.objects.filter(job__company=c, completed_at__isnull=False)
+    last = {
+        equipment_id: timezone.localdate(latest, timezone=tz)
+        for equipment_id, latest in completed.values("equipment_id").annotate(
+            latest=Max("completed_at")
+        ).values_list("equipment_id", "latest")
+    }
+    months = []
     for back in range(5, -1, -1):
         year, idx = divmod(today.year * 12 + today.month - 1 - back, 12)
-        month = today.replace(year=year, month=idx + 1, day=1)
-        history.append(
-            {"month": month.strftime("%b"), "completed": counts[month.strftime("%Y-%m")]}
-        )
+        months.append(today.replace(year=year, month=idx + 1, day=1))
+    start = timezone.make_aware(datetime.combine(months[0], time.min), tz)
+    counts = {
+        month.date(): count
+        for month, count in completed.filter(completed_at__gte=start).annotate(
+            month=TruncMonth("completed_at", tzinfo=tz)
+        ).values("month").annotate(count=Count("pk")).values_list("month", "count")
+    }
+    history = [{"month": month.strftime("%b"), "completed": counts.get(month, 0)} for month in months]
 
     def minor(x):
         return int(Decimal(x) * 100)
 
-    upcoming = ServiceAppointment.objects.filter(
+    pending = RescheduleRequest.objects.filter(
+        appointment_id=OuterRef("pk"), status__in=["pending", "alternative"]
+    )
+    upcoming = ServiceAppointment.objects.annotate(has_pending=Exists(pending)).filter(
         job_equipment__job__company=c,
         status__in=["planned", "confirmed"],
         scheduled_start__gt=timezone.now(), actual_arrival=None, actual_end=None,
@@ -92,9 +107,9 @@ def dashboard(request):
                     "status": "Retired" if e.is_retired else "In service",
                     "lastService": last.get(e.pk),
                 }
-                for e in c.equipment.select_related("current_site")
+                for e in c.equipment.select_related("current_site", "equipment_type")
             ],
-            "activeJobs": active,
+            "activeJobs": list(active_jobs(c)),
             "serviceActivity": history,
             "appointments": [
                 {
@@ -103,30 +118,30 @@ def dashboard(request):
                     "site": v.job_equipment.job.site.name,
                     "startsAt": v.scheduled_start,
                     "status": v.get_status_display(),
-                    "reschedulePending": v.reschedule_requests.filter(
-                        status__in=["pending", "alternative"]
-                    ).exists(),
+                    "reschedulePending": v.has_pending,
                 }
                 for v in upcoming.select_related(
-                    "job_equipment__job__site", "job_equipment__equipment"
+                    "job_equipment__job__site", "job_equipment__equipment__equipment_type"
                 ).order_by("scheduled_start")
             ],
             "quotations": [
                 {
-                    "id": q["number"],
-                    "job": q["job_equipment"]["reference"],
-                    "title": q["customer_summary"],
-                    "currency": q["currency"],
-                    "totalMinor": minor(q["total"]),
+                    "id": q.number,
+                    "job": q.job_equipment.reference,
+                    "title": q.customer_summary,
+                    "currency": q.currency,
+                    "totalMinor": minor(q.total),
                 }
-                for q in quotes_for(c)
-                if ("quotation", q["id"]) in actions
+                for q in Quotation.objects.filter(
+                    job_equipment__job__company=c, status="sent",
+                    pk__in=[pk for kind, pk in actions if kind == "quotation"],
+                ).select_related("job_equipment").order_by("-version")
             ],
             "pendingServiceCharges": charges_for(c),
             "invoices": [
                 {
                     "id": i["number"],
-                    "description": i["description"],
+                    "description": invoice.job.description,
                     "currency": i["currency"],
                     "totalMinor": minor(i["total"]),
                     "paidMinor": minor(i["amount_paid"]),
@@ -135,8 +150,8 @@ def dashboard(request):
                     "dueDate": i["due_date"],
                     "overdue": i["is_overdue"],
                 }
-                for i in invoices_for(c)
-                if i["status"] == "issued"
+                for invoice, i in issued
+                if invoice.job.company_id == c.pk
             ],
             "documents": [
                 {

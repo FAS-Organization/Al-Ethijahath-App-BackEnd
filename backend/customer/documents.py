@@ -67,7 +67,13 @@ def archive(company):
     rows = []
     for p in (
         pdfs(company)
-        .select_related("inspection_report", "completion_card", "quotation", "invoice", "template")
+        .select_related(
+            "inspection_report__job_equipment__job__site", "completion_card__job_equipment__job__site",
+            "quotation__job_equipment__job__site", "invoice__job__site", "template",
+            "inspection_report__job_equipment__equipment__equipment_type",
+            "completion_card__job_equipment__equipment__equipment_type",
+            "quotation__job_equipment__equipment__equipment_type",
+        )
         .order_by("-published_at")
     ):
         src = p.inspection_report or p.completion_card or p.quotation or p.invoice
@@ -111,7 +117,7 @@ def archive(company):
             }
         )
     for a in attachments(company).select_related(
-        "job_equipment__job__site", "job_equipment__equipment"
+        "job_equipment__job__site", "job_equipment__equipment__equipment_type"
     ):
         rows.append(
             {

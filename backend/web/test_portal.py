@@ -3023,6 +3023,72 @@ class PortalTests(APITestCase):
         self.assertEqual(charges[0]["balanceMinor"], 15025)
         self.assertFalse(data["balances_by_currency"])
 
+    def test_dashboard_history_window_preserves_last_service_and_active_work(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        # January 1 in Riyadh, still December 31 in UTC.
+        now = datetime(2026, 12, 31, 22, tzinfo=dt_timezone.utc)
+        older = m.Equipment.objects.create(
+            company=self.co, current_site=self.site, equipment_type=self.e.equipment_type
+        )
+        for equipment, days in [(older, 400), (self.e, 1), (self.e, 0)]:
+            m.JobEquipment.objects.create(
+                job=self.job(), equipment=equipment, suffix="A", status="completed",
+                completed_at=now - timedelta(days=days),
+            )
+        unassigned = self.job()
+        active, _ = self.machine_and_technician()
+        active.equipment_snapshot = {"equipment_type": "Original type"}
+        active.save(update_fields=["equipment_snapshot"])
+        public = now - timedelta(hours=1)
+        for visibility, when in [("customer", public), ("internal", now)]:
+            m.ServiceUpdate.objects.create(
+                job_equipment=active, visibility=visibility, event_at=when, status="in_progress"
+            )
+        with patch("django.utils.timezone.now", return_value=now):
+            data = self.client.get(C + "dashboard/").data
+        self.assertEqual([x["completed"] for x in data["serviceActivity"]], [0, 0, 0, 0, 1, 1])
+        self.assertEqual(data["serviceActivity"][-1]["month"], "Jan")
+        last = {e["id"]: e["lastService"] for e in data["equipment"]}
+        self.assertEqual(last[older.pk], (now + timedelta(hours=3, days=-400)).date())
+        self.assertEqual(last[self.e.pk].isoformat(), "2027-01-01")
+        self.assertEqual([j["id"] for j in data["activeJobs"]], [active.reference, str(unassigned.pk)])
+        self.assertEqual(data["activeJobs"][0]["equipment"], "Original type")
+        self.assertEqual(data["activeJobs"][0]["updatedAt"], public)
+
+    def test_dashboard_queries_do_not_grow_per_visit_or_overdue_invoice(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        machine, tech = self.machine_and_technician()
+        now = timezone.now()
+
+        def add(index):
+            start = now + timedelta(days=index)
+            m.ServiceAppointment.objects.create(
+                job_equipment=machine, technician=tech, purpose="repair", status="confirmed",
+                scheduled_start=start, scheduled_end=start + timedelta(hours=1),
+            )
+            invoice = self.invoice(f"PERF-{index}")
+            m.Invoice.objects.filter(pk=invoice.pk).update(
+                issue_date=now.date() - timedelta(days=5), due_date=now.date() - timedelta(days=2)
+            )
+
+        def measure(count):
+            with CaptureQueriesContext(connection) as queries:
+                data = self.client.get(C + "dashboard/").data
+            self.assertEqual(len(data["appointments"]), count)
+            self.assertEqual(sum(i["overdue"] for i in data["invoices"]), count)
+            self.assertEqual(sum(a["kind"] == "invoice" for a in data["pending_actions"]), count)
+            return len(queries)
+
+        add(1)
+        self.client.get(C + "dashboard/")
+        baseline = measure(1)
+        for index in range(2, 7):
+            add(index)
+        self.assertLessEqual(measure(6), baseline)
+
     def test_ledger_statement_dashboard_and_chat_agree(self):
         from customer.chat import context
 

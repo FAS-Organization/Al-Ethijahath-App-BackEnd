@@ -14,7 +14,17 @@ def current_versions(rows):
     return rows.filter(~Exists(newer.exclude(status="draft")))
 
 
-def customer_actions(company):
+def issued_balances(company):
+    from .ledger import invoice_ledger
+
+    invoices = Invoice.objects.filter(company=company, status="issued").select_related(
+        "region", "job"
+    ).prefetch_related("payments", "credit_notes")
+    for invoice in invoices:
+        yield invoice, invoice_ledger(invoice, summary_only=True)
+
+
+def customer_actions(company, *, issued=None):
     """Index open work independently of notification delivery and read state."""
     scope = {"job_equipment__job__company": company}
     actions = {}
@@ -28,8 +38,8 @@ def customer_actions(company):
     for q in quotes.filter(status="sent", expires_at__gt=timezone.now()):
         add("quotation", q, q.number, "Review quotation")
 
-    for i in Invoice.objects.filter(company=company, status="issued").select_related("region"):
-        if i.is_overdue:
+    for i, summary in (issued_balances(company) if issued is None else issued):
+        if summary["is_overdue"]:
             add("invoice", i, i.number, "Review overdue balance")
 
     for model, field, label in (

@@ -33,7 +33,7 @@ class CreditFields(serializers.ModelSerializer):
         extra_kwargs = {"number": {"validators": []}}
 
 
-def invoice_ledger(invoice):
+def invoice_ledger(invoice, *, summary_only=False):
     payments = [payment for payment in invoice.payments.all() if payment.status == "posted"]
     credits = list(invoice.credit_notes.all())
     zero = Decimal("0.00")
@@ -47,7 +47,7 @@ def invoice_ledger(invoice):
     else:
         status = "partially_paid" if paid else "unpaid"
     today = timezone.localdate(timezone=ZoneInfo(invoice.region.timezone))
-    return {
+    summary = {
         "id": invoice.pk,
         "number": invoice.number,
         "currency": invoice.currency,
@@ -60,6 +60,11 @@ def invoice_ledger(invoice):
         "balance_due": str(balance),
         "payment_status": status,
         "is_overdue": invoice.status == "issued" and balance > zero and invoice.due_date < today,
+    }
+    if summary_only:
+        return summary
+    return {
+        **summary,
         "credit_notes": CreditFields(credits, many=True).data,
         "payments": [
             {
