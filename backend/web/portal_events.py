@@ -117,7 +117,7 @@ def appointment_scheduled(sender, instance, created, raw=False, **kwargs):
         f"{purpose} appointment scheduled",
         f"Your {purpose.lower()} appointment for service {machine.reference} "
         f"is scheduled for {visit_window(instance)}.",
-        "/maintenance", appointment=instance,
+        f"/maintenance?appointment={instance.pk}", appointment=instance,
     )
 
 
@@ -158,7 +158,7 @@ def customer_visit_changed(before, visit):
         return
     notify(job.company, "visit_changed",
            f"appointment:{visit.pk}:{visit.status}:{visit.updated_at.isoformat()}:{visit.schedule_version}",
-           title, body, "/maintenance", appointment=visit)
+           title, body, f"/maintenance?appointment={visit.pk}", appointment=visit)
 
 
 @receiver(post_save, sender=ServiceUpdate)
@@ -204,7 +204,7 @@ def rescheduled(sender, instance, raw=False, **kwargs):
             f"reschedule:{instance.pk}:{instance.status}:{instance.alternative_date}:{v.schedule_version}",
             title,
             message,
-            "/maintenance",
+            f"/maintenance?request={instance.pk}",
             appointment=v,
         )
 

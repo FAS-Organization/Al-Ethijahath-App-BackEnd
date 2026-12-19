@@ -4,7 +4,7 @@ from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from web.models import ContactPreferences, Notification, NotificationDelivery
+from web.models import ContactPreferences, Notification, NotificationDelivery, RescheduleRequest
 from .pending_actions import customer_actions, notice_action_key
 from .permissions import IsCustomer
 
@@ -54,12 +54,24 @@ def notices_for(c, actions=None):
     actions = customer_actions(c) if actions is None else actions
     seen = set()
     result = []
-    for n in c.account_holder.notifications.exclude(event_key__startswith="staff:").select_related(
+    notes = list(c.account_holder.notifications.exclude(event_key__startswith="staff:").select_related(
         "document", "invoice__job__site",
         "quotation__job_equipment__job__site",
-        "appointment__job_equipment__job__site",
+        "appointment__job_equipment__job__site", "appointment__job_equipment__equipment",
         "job_equipment__job__site",
-    ).order_by("-created_at", "-pk"):
+    ).order_by("-created_at", "-pk"))
+    # Older notes stored a generic maintenance URL. Resolve their exact request
+    # in one scoped query and keep their original text, read state and event key.
+    request_ids = {
+        key[1] for n in notes if n.event_type == "reschedule_decision"
+        if (key := notice_action_key(n))
+    }
+    request_targets = dict(RescheduleRequest.objects.filter(
+        pk__in=request_ids,
+        appointment__job_equipment__job__company=c,
+        appointment__job_equipment__equipment__company=c,
+    ).values_list("pk", "appointment_id"))
+    for n in notes:
         ref, site, action = "", "", False
         machine = n.job_equipment
         if n.invoice_id:
@@ -78,6 +90,14 @@ def notices_for(c, actions=None):
                 continue
             ref, site = ref or machine.reference, machine.job.site.name
         key = notice_action_key(n)
+        destination = n.destination_path
+        if category(n.event_type) == "schedule":
+            destination = "/maintenance?tab=schedule"
+            if n.appointment_id and n.appointment.job_equipment.equipment.company_id == c.pk:
+                destination = f"/maintenance?appointment={n.appointment_id}"
+                if (n.event_type == "reschedule_decision" and key
+                        and request_targets.get(key[1]) == n.appointment_id):
+                    destination = f"/maintenance?request={key[1]}"
         record = actions.get(key)
         action = bool(record and key not in seen and record.get("event_key", n.event_key) == n.event_key)
         if action:
@@ -95,7 +115,7 @@ def notices_for(c, actions=None):
                 "reference": ref,
                 "priority": "high" if action else "normal",
                 "requires_action": action,
-                "destination_path": n.destination_path,
+                "destination_path": destination,
                 "action_label": "View details",
             }
         )

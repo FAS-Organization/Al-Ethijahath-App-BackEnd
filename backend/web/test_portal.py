@@ -1847,6 +1847,7 @@ class PortalTests(APITestCase):
         self.assertIn((start + timedelta(days=1)).strftime("%d %B %Y at 01:00 AM"), note.message)
         self.assertIn("Asia/Riyadh", note.message)
         self.assertEqual(note.appointment, visit)
+        self.assertEqual(note.destination_path, f"/maintenance?appointment={visit.pk}")
         delivery = note.deliveries.get()
         visit.schedule_version += 1
         visit.save()
@@ -3968,6 +3969,7 @@ class PortalTests(APITestCase):
         )
         reminders()
         old = self.owner.notifications.get(event_type="upcoming_service")
+        self.assertEqual(old.destination_path, f"/maintenance?appointment={visit.pk}")
         start = visit.scheduled_start + timedelta(days=2)
         self.visit_data.update(scheduled_start=start.strftime("%Y-%m-%dT%H:%M:%S"),
                                scheduled_end=(start + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"))
@@ -3975,6 +3977,7 @@ class PortalTests(APITestCase):
         self.check_mail_result(old, "cancelled")
         self.check_mail_result(self.owner.notifications.get(event_type="appointment_scheduled"), "cancelled")
         note = self.owner.notifications.get(event_type="visit_changed")
+        self.assertEqual(note.destination_path, f"/maintenance?appointment={visit.pk}")
         self.assertIn(visit.scheduled_start.strftime("%d %B %Y"), note.message)
         self.assertIn(start.strftime("%d %B %Y"), note.message)
         self.check_mail_result(note, "sent")
@@ -3996,6 +3999,7 @@ class PortalTests(APITestCase):
         self.visit_data.update(status="cancelled")
         self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
         cancel = self.owner.notifications.get(title="Appointment cancelled")
+        self.assertEqual(cancel.destination_path, f"/maintenance?appointment={cancel.appointment_id}")
         self.check_mail_result(change, "cancelled")
         self.check_mail_result(cancel, "sent")
         self.assertEqual(self.browser.post(self.edit_visit, self.visit_data).status_code, 302)
@@ -4033,6 +4037,7 @@ class PortalTests(APITestCase):
         note = self.owner.notifications.get(event_type="reschedule_decision")
         self.assertTrue(eligible(note))
         feed = self.client.get(C + "notifications/").data
+        self.assertEqual(note.destination_path, f"/maintenance?request={pk}")
         self.assertTrue(next(n for n in feed["notifications"] if n["id"] == note.pk)["requires_action"])
         self.post(C + f"reschedules/{pk}/respond/", {
             "action": "accept_alternative", "alternative_date": "2001-01-01"}, 400)
@@ -4046,6 +4051,7 @@ class PortalTests(APITestCase):
         }).status_code, 302)
         self.assertFalse(self.owner.notifications.filter(event_type="visit_changed").exists())
         confirmation = self.owner.notifications.get(title="Visit rescheduled")
+        self.assertEqual(confirmation.destination_path, f"/maintenance?request={pk}")
         self.assertTrue(eligible(confirmation))
         self.visit_data.update(schedule_version=2, status="cancelled",
                                scheduled_start=alt.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -4067,6 +4073,66 @@ class PortalTests(APITestCase):
         self.check_mail_result(old, "cancelled")
         self.post(C + f"reschedules/{pk}/respond/", {"action": "withdraw"})
         self.check_mail_result(new, "cancelled")
+
+    def test_schedule_notification_links_legacy_and_scope(self):
+        visit = self.reliability_visit()
+        day = visit.scheduled_start.date()
+        first = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                          {"date": str(day + timedelta(days=1)), "reason": "First"}, 201)["id"]
+        self.assertEqual(self.browser.post(reverse("portal-workflow", args=["visit-review", first]), {
+            "action": "alternative", "date": str(day + timedelta(days=2)),
+        }).status_code, 302)
+        self.post(C + f"reschedules/{first}/respond/", {"action": "withdraw"})
+        second = self.post(C + f"appointments/{visit.pk}/reschedule/",
+                           {"date": str(day + timedelta(days=3)), "reason": "Second"}, 201)["id"]
+        self.assertEqual(self.browser.post(reverse("portal-workflow", args=["visit-review", second]), {
+            "action": "alternative", "date": str(day + timedelta(days=4)),
+        }).status_code, 302)
+
+        # Simulate existing records written before the fix.
+        notes = self.owner.notifications.filter(event_type="reschedule_decision").order_by("pk")
+        old, new = list(notes)
+        self.assertEqual(new.destination_path, f"/maintenance?request={second}")
+        scheduled = self.owner.notifications.get(event_type="appointment_scheduled")
+        stamp = timezone.now()
+        self.owner.notifications.filter(pk__in=[old.pk, new.pk, scheduled.pk]).update(
+            destination_path="/maintenance", read_at=stamp,
+        )
+        missing = m.Notification.objects.create(recipient=self.owner, event_type="upcoming_service",
+            event_key="old-unlinked", title="Old visit", message="No link", destination_path="/maintenance")
+        wrong = m.Notification.objects.create(recipient=self.owner, event_type="reschedule_decision",
+            event_key="reschedule:999999:alternative:2001-01-01:1",
+            appointment=visit, title="Old proposal", message="Missing request", destination_path="/maintenance")
+        foreign_job = m.ServiceJob.objects.create(company=self.co2, site=self.site2,
+            region=self.j, job_type="service")
+        foreign_e = m.Equipment.objects.create(company=self.co2, current_site=self.site2,
+            equipment_type=self.e.equipment_type)
+        foreign_machine = m.JobEquipment.objects.create(job=foreign_job, equipment=foreign_e, suffix="A")
+        foreign_visit = m.ServiceAppointment.objects.create(job_equipment=foreign_machine,
+            purpose="repair", status="planned", scheduled_start=visit.scheduled_start,
+            scheduled_end=visit.scheduled_end)
+        foreign_note = self.other.notifications.get(event_type="appointment_scheduled")
+        # A wrong-recipient linked record must not be returned.
+        wrong_recipient = m.Notification.objects.create(recipient=self.owner, event_type="visit_changed",
+            event_key="wrong-recipient", appointment=foreign_visit, title="Wrong recipient",
+            message="Wrong recipient", destination_path="/maintenance")
+        rows = {n["id"]: n for n in self.client.get(C + "notifications/").data["notifications"]}
+        expected = {old.pk: f"/maintenance?request={first}", new.pk: f"/maintenance?request={second}",
+            scheduled.pk: f"/maintenance?appointment={visit.pk}", missing.pk: "/maintenance?tab=schedule",
+            wrong.pk: f"/maintenance?appointment={visit.pk}"}
+        for pk, destination in expected.items():
+            self.assertEqual(rows[pk]["destination_path"], destination)
+        self.assertTrue(rows[new.pk]["requires_action"])
+        self.assertFalse(rows[old.pk]["requires_action"])
+        self.assertNotIn(wrong_recipient.pk, rows)
+        self.assertNotIn(foreign_note.pk, rows)
+        old.refresh_from_db()
+        self.assertEqual((old.destination_path, old.read_at), ("/maintenance", stamp))
+        self.client.force_authenticate(self.other)
+        foreign_rows = {n["id"]: n for n in self.client.get(C + "notifications/").data["notifications"]}
+        self.assertEqual(foreign_rows[foreign_note.pk]["destination_path"],
+                         f"/maintenance?appointment={foreign_visit.pk}")
+        self.assertNotIn(new.pk, foreign_rows)
 
     def test_reliability_live_balance_and_settlement(self):
         from web.management.commands.process_portal import reminders

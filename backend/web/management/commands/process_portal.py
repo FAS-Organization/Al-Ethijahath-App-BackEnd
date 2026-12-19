@@ -172,7 +172,7 @@ def queue_reminder(policy, obj, tz, today):
         )
         title, dest, text = (
             "Upcoming service visit",
-            "/maintenance",
+            f"/maintenance?appointment={obj.pk}",
             f"Visit for {obj.job_equipment.reference} is scheduled for {anchor}.",
         )
     period = due_period(policy, anchor, today)
