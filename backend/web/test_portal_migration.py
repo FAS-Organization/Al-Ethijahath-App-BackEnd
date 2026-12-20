@@ -59,7 +59,14 @@ class EquipmentTypeUpgradeTests(TransactionTestCase):
         self.addCleanup(restore_latest_schema)
 
         old = executor.loader.project_state(start).apps
-        region = old.get_model("web", "Region").objects.get(name="Riyadh")
+        region, _ = old.get_model("web", "Region").objects.get_or_create(
+            code="RYD",
+            defaults={
+                "name": "Riyadh",
+                "timezone": "Asia/Riyadh",
+                "currency": "SAR",
+            },
+        )
         owner = old.get_model("web", "User").objects.create(email="owner@example.com")
         company = old.get_model("web", "CustomerCompany").objects.create(
             account_holder=owner, region=region, name="Warehouse operator"

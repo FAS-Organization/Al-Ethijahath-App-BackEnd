@@ -934,7 +934,7 @@ class PortalTests(APITestCase):
         self.assertContains(page, f'<a href="{pdf_url}">Download PDF</a>')
         download = browser.get(pdf_url)
         self.assertEqual(download.status_code, 200)
-        download.close()
+        self.assertTrue(b"".join(download.streaming_content).startswith(b"%PDF-"))
 
         publisher = m.User.objects.create_user(
             "publisher@example.com", is_active=True, is_staff=True, account_status="active",
