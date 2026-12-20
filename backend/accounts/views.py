@@ -85,6 +85,10 @@ def login_view(request):
     })
 
 
+def registration_regions():
+    return Region.objects.filter(is_active=True)
+
+
 @api_view(['POST'])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -114,12 +118,16 @@ def register_view(request):
         errors['password'] = ' '.join(exc.messages)
     region = None
     try:
-        candidates = Region.objects.filter(is_active=True, name__iregex=r"^(Riyadh|Jeddah|Dammam)$")
-        if data.get("regionId") is not None:
-            region = candidates.get(pk=int(data["regionId"]))
+        candidates = registration_regions()
+        if "regionId" in data:
+            # Reject booleans and fractional JSON numbers instead of coercing them to IDs.
+            raw_id = data["regionId"]
+            if not isinstance(raw_id, (str, int)) or not str(raw_id).isdecimal():
+                raise ValueError
+            region = candidates.get(pk=int(raw_id))
         else:
             region = candidates.get(name__iexact=str(data.get("region") or "").strip())
-    except (TypeError, ValueError, Region.DoesNotExist):
+    except (ValueError, Region.DoesNotExist, Region.MultipleObjectsReturned):
         errors['regionId'] = 'Select your region.'
     if errors:
         return Response(
@@ -149,6 +157,12 @@ def register_view(request):
                 is_active=False,
             )
             user.set_password(password)
+            # The region may have been disabled while the password was being hashed.
+            if not registration_regions().select_for_update().filter(pk=region.pk).exists():
+                return Response({
+                    "code": "validation_error", "message": "Select your region.",
+                    "errors": {"regionId": "Select your region."},
+                }, status=400)
             user.save()
             company = CustomerCompany.objects.create(
                 name=company_name,
@@ -196,7 +210,5 @@ def me_view(request):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def regions_view(request):
-    regions = Region.objects.filter(
-        is_active=True, name__iregex=r"^(Riyadh|Jeddah|Dammam)$"
-    ).order_by("name")
+    regions = registration_regions().order_by("name")
     return Response([{"id": r.id, "name": r.name, "code": r.code} for r in regions])
