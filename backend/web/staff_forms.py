@@ -353,6 +353,8 @@ def task_available(user, task, obj):
         return revisions.can_revise(user, obj)
     kind, _, operation = task.partition("-")
     if operation == "publish":
+        if kind == "quotation" and publication.quotation_is_historical(obj):
+            return False
         return (
             obj.status in publication.PUBLISHABLE_STATUSES[kind]
             and getattr(obj, "purpose", "customer") == "customer"
@@ -368,9 +370,12 @@ def task_available(user, task, obj):
             return assigned and obj.status == "draft"
         return assigned and obj.status == "pending_approval"
     if task in ("assign", "service-progress"):
-        return obj.job.status not in ("closed", "cancelled") and obj.status not in ("completed", "cancelled")
+        from .work_lifecycle import work_open
+        return work_open(obj)
     if task == "assignment-respond":
-        return obj.status == "pending" and obj.technician.user_id == user.pk
+        from .work_lifecycle import work_open
+        return (work_open(obj.job_equipment) and obj.status == "pending"
+                and obj.technician.user_id == user.pk)
     if task in ("invoice-issue", "quotation-issue"):
         return obj.status == "draft"
     if task == "invoice-add-charges":
@@ -389,7 +394,8 @@ def task_available(user, task, obj):
             or not obj.lines.filter(pendingservicecharge__isnull=False).exists()
         )
     if task == "quotation-reply":
-        return obj.status == "sent" and bool(obj.expires_at) and not obj.is_expired
+        return (obj.status == "sent" and bool(obj.expires_at) and not obj.is_expired
+                and not publication.quotation_is_historical(obj))
     if task == "invoice-void":
         return obj.status == "issued" and not (obj.amount_paid or obj.amount_credited)
     if task == "invoice-pay":
@@ -403,7 +409,8 @@ def task_available(user, task, obj):
     if task == "rental-review":
         return obj.status == "processing"
     if task == "visit-review":
-        return obj.status in schedule.OPEN and obj.appointment_version == obj.appointment.schedule_version
+        return (obj.status in schedule.OPEN
+                and obj.appointment_version == obj.appointment.schedule_version)
     return True
 
 
@@ -661,6 +668,15 @@ def workflow(request, task, pk):
         field.queryset = field.queryset.exclude(pk=escalation.technician_id)
         field.help_text = f"Replacing {escalation.technician.employee_id}. Choose a different technician."
     if task == "visit-review":
+        from .work_lifecycle import work_open
+        visit = obj.appointment
+        # A current open request may still be declined when its work is closed
+        # or its appointment has started. Never offer a new schedule in that case.
+        if (not work_open(visit.job_equipment)
+                or visit.status not in ("planned", "confirmed")
+                or visit.actual_arrival or visit.actual_end):
+            form.fields["action"].choices = [("reject", "Decline")]
+            form.initial["action"] = "reject"
         form.fields["start"].widget.attrs.update({
             "data-appointment-overlap-url": reverse("portal-appointment-overlap"),
             "data-request-id": obj.pk,

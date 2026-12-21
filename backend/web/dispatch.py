@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from customer.decisions import checked
 from customer.ledger import staff_region
 from customer.sharing import audit, value
+from .work_lifecycle import work_open
 from .models import EmployeeProfile, JobAssignment, JobEquipment, ServiceJob, ServiceUpdate
 
 
@@ -20,7 +21,7 @@ def assign(request, pk, *, pending_assignment=None):
     machine = get_object_or_404(JobEquipment.objects.select_for_update(), pk=pk)
     job = machine.job
     staff_region(request.user, "web.assign_technician", job.region_id)
-    if job.status in ("closed", "cancelled") or machine.status in ("completed", "cancelled"):
+    if not work_open(machine):
         raise ValidationError("Choose an open service.")
     purpose = value(
         serializers.ChoiceField(choices=["inspection", "repair"]), request.data, "purpose"
@@ -100,6 +101,8 @@ def respond(request, pk):
         raise PermissionDenied("You can respond only to your own assignment.")
     if row.status != "pending":
         raise ValidationError("This assignment has already been answered.")
+    if not work_open(machine):
+        raise ValidationError("This service is closed.")
     state = value(serializers.ChoiceField(choices=["accepted", "declined"]), request.data, "status")
     if state == "declined":
         row.decline_reason = value(serializers.CharField(max_length=1500), request.data, "reason")
@@ -126,10 +129,7 @@ def progress(request, pk):
             or machine.assigned_technician.user_id != request.user.pk
         ):
             raise PermissionDenied("You can update only assigned work.")
-    if machine.job.status in ("cancelled", "closed") or machine.status in (
-        "completed",
-        "cancelled",
-    ):
+    if not work_open(machine):
         raise ValidationError("This service is closed.")
     allowed = [
         "inspection",

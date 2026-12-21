@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 from django.db.models import Exists, F, OuterRef
 from django.utils import timezone
 
+from web.work_lifecycle import TERMINAL_JOBS, TERMINAL_MACHINES
 from web.models import (
     EmailApprovalSubmission, InspectionReport, Invoice, JobCompletionCard, Quotation,
     RescheduleRequest,
@@ -62,7 +63,9 @@ def customer_actions(company, *, issued=None):
         alternative_accepted_at=None, alternative_date__isnull=False,
         appointment_version=F("appointment__schedule_version"),
         appointment__status__in=["planned", "confirmed"], appointment__actual_arrival=None,
-        appointment__actual_end=None,
+        appointment__actual_end=None, appointment__job_equipment__completed_at=None,
+    ).exclude(appointment__job_equipment__job__status__in=TERMINAL_JOBS).exclude(
+        appointment__job_equipment__status__in=TERMINAL_MACHINES,
     ).select_related("appointment__job_equipment__job__region")
     for proposal in proposals:
         machine = proposal.appointment.job_equipment

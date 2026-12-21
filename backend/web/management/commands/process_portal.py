@@ -80,7 +80,8 @@ def eligible(note):
             return False
         if note.event_type == "visit_changed" and note.event_key.startswith(f"appointment:{visit.pk}:cancelled:"):
             return visit.status == "cancelled"
-    if visit.status not in ("planned", "confirmed"):
+    from web.work_lifecycle import work_open
+    if not work_open(visit.job_equipment) or visit.status not in ("planned", "confirmed"):
         return False
     if note.event_type == "reschedule_decision":
         return current_decision(note, visit)
@@ -130,10 +131,14 @@ def policy_reminders(policy, errors):
     if policy.reminder_type == "payment_overdue":
         rows = Invoice.objects.filter(region=policy.region, status="issued", due_date__lt=today)
     elif policy.reminder_type == "upcoming_service":
+        from web.work_lifecycle import TERMINAL_JOBS, TERMINAL_MACHINES
         rows = ServiceAppointment.objects.filter(
             job_equipment__job__region=policy.region,
             status__in=["planned", "confirmed"],
             scheduled_start__gt=timezone.now(), actual_arrival=None, actual_end=None,
+            job_equipment__completed_at=None,
+        ).exclude(job_equipment__job__status__in=TERMINAL_JOBS).exclude(
+            job_equipment__status__in=TERMINAL_MACHINES,
         )
     else:
         rows = Quotation.objects.filter(

@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
 from . import models as m, visit_attendance
+from . import work_lifecycle as lifecycle
 from .appointment_schedule import (
     ACTIVE_APPOINTMENT_STATUSES,
     OPEN_RESCHEDULE_STATUSES,
@@ -637,10 +638,58 @@ class QuotationInspectionChoiceField(forms.ModelChoiceField):
         return staff_label(report)
 
 
+class QuotationHistoryFilter(admin.SimpleListFilter):
+    title = "Versions"
+    parameter_name = "versions"
+
+    def lookups(self, request, model_admin):
+        return (("all", "All versions"),)
+
+    def choices(self, changelist):
+        for choice in super().choices(changelist):
+            if choice["display"] == "All":
+                choice["display"] = "Current"
+            yield choice
+
+    def queryset(self, request, queryset):
+        if self.value() == "all":
+            return queryset
+        newer = m.Quotation.objects.filter(
+            job_equipment_id=OuterRef("job_equipment_id"), version__gt=OuterRef("version"),
+        )
+        # A sent quotation stays operational until a new issue.
+        return queryset.filter(
+            ~Exists(newer) | (Q(status="sent") & ~Exists(newer.exclude(status="draft")))
+        )
+
+
 class QuoteAdmin(CommercialAdmin):
     job_reference_fields = ("job_equipment__job_id", "job_equipment__suffix")
     search_fields = ("number", "job_equipment__job__company__name")
-    list_filter = ("status",)
+    list_filter = (QuotationHistoryFilter, "status")
+
+    def action_links(self, request, obj, links):
+        newer = m.Quotation.objects.filter(
+            job_equipment_id=obj.job_equipment_id, version__gt=obj.version,
+        )
+        latest = scoped(newer, request.user).order_by("-version").first()
+        if latest is not None:
+            yield format_html('<a href="{}">Open v{}</a>',
+                              reverse("admin:web_quotation_change", args=[latest.pk]), latest.version)
+        if latest is not None or obj.previous_version_id:
+            yield format_html('<a href="{}?versions=all&amp;job_equipment__id__exact={}">View history</a>',
+                              reverse("admin:web_quotation_changelist"), obj.job_equipment_id)
+        if request.user.has_perm("web.view_generateddocument"):
+            document = scoped(obj.pdfs.filter(
+                status="ready", visibility="customer", published_at__isnull=False,
+            ).exclude(file=""), request.user).order_by("-published_at", "-pk").first()
+            if document:
+                yield format_html('<a href="{}">Download PDF</a>',
+                                  reverse("portal-staff-file", args=["pdf", document.pk, "file"]))
+        yield from (
+            link for key, link in links
+            if not (key == "quotation-revision" and latest is not None)
+        )
 
     tasks = (
         ("quotation-revision", "Create revision"),
@@ -1031,6 +1080,41 @@ class RescheduleAdmin(ReadOnlyOperations):
 
 
 class WorkStatusForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if "job" in self.fields:
+            field = self.fields["job"]
+            field.queryset = field.queryset.filter(
+                ~Q(status__in=lifecycle.TERMINAL_JOBS) | Q(pk=self.instance.job_id)
+            )
+
+    def clean(self):
+        cleaned = super().clean()
+        self.cancelling = False
+        instance = self.instance
+        target = cleaned.get("status")
+        if isinstance(instance, m.ServiceJob):
+            if instance.pk:
+                current = lifecycle.lock_job_for_cancellation(instance.pk)
+                if current.status != instance.status:
+                    raise ValidationError("This job has changed. Reload before saving.")
+                if target == "cancelled" and current.status != "cancelled":
+                    lifecycle.check_departures(current.machines.all())
+                    self.cancelling = True
+        elif isinstance(instance, m.JobEquipment):
+            current = lifecycle.lock_machine(instance.pk) if instance.pk else None
+            if current and current.status != instance.status:
+                raise ValidationError("This service has changed. Reload before saving.")
+            job = cleaned.get("job")
+            if job and (not current or current.job_id != job.pk):
+                job = m.ServiceJob.objects.select_for_update().get(pk=job.pk)
+                if job.status in lifecycle.TERMINAL_JOBS:
+                    self.add_error("job", "Choose an open job for new equipment.")
+            if current and target == "cancelled" and current.status != "cancelled":
+                lifecycle.check_departures(m.JobEquipment.objects.filter(pk=current.pk))
+                self.cancelling = True
+        return cleaned
+
     def clean_status(self):
         status = self.cleaned_data["status"]
         if status == "completed" and (
@@ -1040,7 +1124,27 @@ class WorkStatusForm(forms.ModelForm):
         return status
 
 
-class ServiceJobAdmin(ScopedAdmin):
+class WorkCancellationAdmin:
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if not getattr(form, "cancelling", False):
+            return
+        if isinstance(obj, m.ServiceJob):
+            machines = obj.machines.all()
+            reason = f"Job {obj.pk} was cancelled."
+            # A completed machine is historical work, not remaining work.
+            for machine in machines.exclude(status__in=lifecycle.TERMINAL_MACHINES).filter(completed_at__isnull=True):
+                previous = machine.status
+                machine.status = "cancelled"
+                machine.save(update_fields=["status", "updated_at"])
+                lifecycle.audit_cancel(request.user, machine, previous, reason)
+        else:
+            machines = m.JobEquipment.objects.filter(pk=obj.pk)
+            reason = f"Service {obj.reference} was cancelled."
+        lifecycle.cancel_unstarted(request.user, machines, reason)
+
+
+class ServiceJobAdmin(WorkCancellationAdmin, ScopedAdmin):
     form = WorkStatusForm
     search_fields = ("id__exact", "company__name", "site__name", "description")
     list_filter = ("status", "job_type")
@@ -1080,7 +1184,7 @@ class ServiceJobAdmin(ScopedAdmin):
         )
 
 
-class MachineAdmin(WorkflowAdmin):
+class MachineAdmin(WorkCancellationAdmin, WorkflowAdmin):
     form = WorkStatusForm
     job_reference_fields = ("job_id", "suffix")
     search_fields = ("equipment__serial_number", "equipment__customer_asset_number",
@@ -1335,6 +1439,14 @@ class AppointmentForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if "job_equipment" in self.fields:
+            field = self.fields["job_equipment"]
+            field.queryset = field.queryset.filter(
+                (~Q(job__status__in=lifecycle.TERMINAL_JOBS)
+                 & ~Q(status__in=lifecycle.TERMINAL_MACHINES)
+                 & Q(completed_at__isnull=True))
+                | Q(pk=self.instance.job_equipment_id)
+            )
         if self.instance.pk:
             self.initial["attendance_revision"] = self.instance.updated_at.isoformat()
         scheduled_start = self.fields.get("scheduled_start")
@@ -1373,7 +1485,17 @@ class AppointmentForm(forms.ModelForm):
     def clean(self):
         cleaned = super().clean()
         self.previous_schedule = None
+        machine = cleaned.get("job_equipment")
+        # Match the cancellation/attendance/reschedule lock order. If the
+        # appointment can be moved, lock both machines in stable order.
+        machine_ids = {pk for pk in (
+            getattr(machine, "pk", None), self.instance.job_equipment_id,
+        ) if pk is not None}
+        locked = {pk: lifecycle.lock_machine(pk) for pk in sorted(machine_ids)}
+        machine = locked.get(getattr(machine, "pk", None))
         if self.instance._state.adding:
+            if machine and not lifecycle.work_open(machine):
+                self.add_error("job_equipment", "Choose open work for a new appointment.")
             cleaned["schedule_version"] = 1
             self.check_duplicate(cleaned)
             return cleaned
@@ -1381,7 +1503,15 @@ class AppointmentForm(forms.ModelForm):
         # Django admin wraps the change POST in a transaction. Hold the same
         # appointment lock used when customers request a new date.
         current = m.ServiceAppointment.objects.select_for_update().get(pk=self.instance.pk)
+        if current.job_equipment_id != self.instance.job_equipment_id:
+            raise ValidationError("This appointment has changed. Reload before saving.")
         self.previous_visit = current
+        schedule_fields = {"job_equipment", "technician", "assignment", "purpose",
+                           "status", "scheduled_start", "scheduled_end", "actual_arrival"}
+        if (machine and not lifecycle.work_open(machine)
+                and cleaned.get("status") in ACTIVE_APPOINTMENT_STATUSES
+                and schedule_fields.intersection(self.changed_data)):
+            self.add_error("job_equipment", "This work is closed; it cannot be scheduled again.")
         revision = cleaned.get("attendance_revision")
         if revision and revision != current.updated_at.isoformat():
             raise ValidationError("This appointment has changed. Reload to see the latest recorded times.")

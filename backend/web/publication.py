@@ -38,6 +38,17 @@ PUBLISHABLE_STATUSES = {
 }
 
 
+def quotation_is_historical(quotation):
+    newer = Quotation.objects.filter(
+        job_equipment_id=quotation.job_equipment_id, version__gt=quotation.version,
+    )
+    # An issued quotation awaiting a decision remains valid while its successor
+    # is only a draft. Other older versions are historical.
+    if quotation.status == "sent":
+        newer = newer.exclude(status="draft")
+    return newer.exists()
+
+
 @report_failures
 @transaction.atomic
 def publish(actor, kind, pk):
@@ -76,6 +87,8 @@ def publish(actor, kind, pk):
     )
     if existing:
         return existing
+    if kind == "quotation" and quotation_is_historical(source):
+        raise ValidationError("View the previously published PDF in quotation history.")
     with generating(source, region.pk, kind):
         template = DocumentTemplate.objects.filter(is_active=True, document_type=kind).first()
         if not template:

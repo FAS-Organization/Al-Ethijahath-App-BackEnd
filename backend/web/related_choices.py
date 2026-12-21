@@ -15,7 +15,8 @@ DEPENDENCIES = {
     m.AMCEquipmentCoverage: {"equipment": ("contract",)},
     m.JobEquipment: {"equipment": ("job",), "amc_coverage": ("equipment",)},
     m.InspectionReport: {"assignment": ("job_equipment", "technician")},
-    m.JobCompletionCard: {"assignment": ("job_equipment", "technician")},
+    m.JobCompletionCard: {"assignment": ("job_equipment", "technician"),
+                          "previous_version": ("job_equipment", "version")},
     m.ServiceAppointment: {
         "assignment": ("job_equipment", "purpose"),
         "technician": ("assignment", "job_equipment", "purpose"),
@@ -91,7 +92,7 @@ def eligible(model, child, rows, parents, instance):
         if model in (m.ServiceJob, m.Equipment):
             return rows.filter(is_active=True)
         return rows
-    if model in (m.InspectionReport, m.Quotation) and child == "previous_version":
+    if model in (m.InspectionReport, m.JobCompletionCard, m.Quotation) and child == "previous_version":
         try:
             version = int(parents[1])
         except (TypeError, ValueError, OverflowError):
@@ -161,7 +162,7 @@ def dependent_form(base, model, request):
     ):
         rules = {"assignment": ("job_equipment",), "technician": ("assignment",)}
 
-    if model is m.InspectionReport:
+    if model in (m.InspectionReport, m.JobCompletionCard):
         rules = {**rules, "previous_version": ("job_equipment", "version")}
 
     class RelatedForm(base):

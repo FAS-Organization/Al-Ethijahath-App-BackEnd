@@ -75,7 +75,6 @@ class PortalTests(APITestCase):
         for obj, parent, child, saved, available in (
             (job, "company", "site", self.site, active_site),
             (self.e, "company", "current_site", self.site, active_site),
-            (machine, "job", "equipment", self.e, active_equipment),
             (invoice, "company", "job", job, open_job),
         ):
             with self.subTest(field=child):
@@ -91,6 +90,18 @@ class PortalTests(APITestCase):
                 page = browser.get(reverse(prefix + "_change", args=[obj.pk]))
                 field = page.context["adminform"].form.fields[child]
                 self.assertEqual(field.clean(saved.pk), saved)
+
+        add = reverse("admin:web_jobequipment_add")
+        closed_form = browser.get(add, {"choice_job": job.pk}).context["adminform"].form
+        self.assertNotIn(job, closed_form.fields["job"].queryset)
+        self.assertFalse(closed_form.fields["equipment"].queryset.exists())
+        open_form = browser.get(add, {"choice_job": open_job.pk}).context["adminform"].form
+        self.assertIn(open_job, open_form.fields["job"].queryset)
+        self.assertIn(active_equipment, open_form.fields["equipment"].queryset)
+        self.assertNotIn(self.e, open_form.fields["equipment"].queryset)
+        saved_form = browser.get(reverse("admin:web_jobequipment_change", args=[machine.pk])).context["adminform"].form
+        self.assertEqual(saved_form.fields["job"].clean(job.pk), job)
+        self.assertEqual(saved_form.fields["equipment"].clean(self.e.pk), self.e)
 
     def test_admin_inspection_previous_choices(self):
         first = self.report()
@@ -2297,6 +2308,8 @@ class PortalTests(APITestCase):
         self.assertEqual(draft.lines.get().line_total, 50)
         quote.refresh_from_db()
         self.assertEqual(quote.status, "sent")
+        self.assertContains(browser.get(old_form), "Open v2")
+        self.assertNotContains(browser.get(old_form), action)
         self.client.force_authenticate(self.owner)
         quotes = self.client.get(C + "quotations/").data["quotations"]
         self.assertEqual([row["id"] for row in quotes], [quote.pk])
@@ -4600,3 +4613,236 @@ class PortalTests(APITestCase):
         self.assertEqual(item.available, 3)
         self.assertEqual(m.RentalOrder.objects.get(pk=pk).status, "processing")
         self.assertFalse(m.AuditEvent.objects.filter(action="rental.confirmed").exists())
+
+    def test_category_a_cancel_machine_and_parent_without_erasing_visits(self):
+        machine, tech = self.machine_and_technician()
+        job = machine.job
+        other_equipment = m.Equipment.objects.create(
+            company=self.co, current_site=self.site, equipment_type=self.e.equipment_type,
+        )
+        sibling = m.JobEquipment.objects.create(job=job, equipment=other_equipment, suffix="B")
+        now = timezone.now()
+        def visit(row, **kwargs):
+            return m.ServiceAppointment.objects.create(
+                job_equipment=row, purpose="repair", technician=tech,
+                scheduled_start=now + timedelta(days=3), scheduled_end=now + timedelta(days=3, hours=1),
+                status="confirmed", **kwargs,
+            )
+        upcoming = visit(machine)
+        ongoing = visit(machine, actual_arrival=now)
+        # Preserve a visit that took place even if the work has not been approved.
+        visited = visit(machine, actual_arrival=now - timedelta(hours=2), actual_end=now-timedelta(hours=1))
+        sibling_visit = visit(sibling)
+        req = m.RescheduleRequest.objects.create(
+            appointment=upcoming, requested_by=self.owner, original_start=upcoming.scheduled_start,
+            original_end=upcoming.scheduled_end, appointment_version=upcoming.schedule_version,
+            proposed_date=timezone.localdate() + timedelta(days=4), reason="Change shift",
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        machine_url = reverse("admin:web_jobequipment_change", args=[machine.pk])
+        data = {"job": job.pk, "equipment": self.e.pk, "suffix": "A", "status": "cancelled"}
+        self.assertContains(browser.post(machine_url, data), "Record departure before cancelling")
+        job_url = reverse("admin:web_servicejob_change", args=[job.pk])
+        job_data = {"company": self.co.pk, "site": self.site.pk, "region": self.r.pk,
+                    "job_type": job.job_type, "description": job.description,
+                    "status": "cancelled", "cancellation_reason": "Remaining work not needed"}
+        self.assertContains(browser.post(job_url, job_data), "Record departure before cancelling")
+        job.refresh_from_db()
+        self.assertNotEqual(job.status, "cancelled")
+        machine.refresh_from_db()
+        upcoming.refresh_from_db()
+        self.assertNotEqual(machine.status, "cancelled")
+        self.assertEqual(upcoming.status, "confirmed")
+        # Simulate the already-tested attendance workflow recording departure.
+        m.ServiceAppointment.objects.filter(pk=ongoing.pk).update(actual_end=now + timedelta(minutes=1))
+        page = browser.post(machine_url, data)
+        self.assertEqual(page.status_code, 302, getattr(page.context and page.context["adminform"].form, "errors", ""))
+        for row in (machine, upcoming, req, visited, sibling, sibling_visit):
+            row.refresh_from_db()
+        self.assertEqual(machine.status, "cancelled")
+        self.assertEqual(upcoming.status, "cancelled")
+        self.assertEqual(upcoming.schedule_version, 2)
+        self.assertEqual(req.status, "rejected")
+        self.assertIn("cancelled", req.decision_notes)
+        self.assertEqual(req.reviewed_by, self.staff)
+        self.assertEqual(visited.status, "confirmed")
+        self.assertIsNotNone(visited.actual_end)
+        self.assertEqual(sibling.status, "not_started")
+        self.assertEqual(sibling_visit.status, "confirmed")
+        self.assertTrue(m.Notification.objects.filter(
+            recipient=self.owner, appointment=upcoming, event_type="visit_changed",
+        ).exists())
+        self.post(C + f"appointments/{upcoming.pk}/reschedule/",
+                  {"date": str(req.proposed_date), "reason": "Try again"}, 400)
+        # Cancelling the whole job now cancels the sibling's unstarted visit.
+        completed_equipment = m.Equipment.objects.create(
+            company=self.co, current_site=self.site, equipment_type=self.e.equipment_type,
+        )
+        completed = m.JobEquipment.objects.create(
+            job=job, equipment=completed_equipment, suffix="C", status="completed", completed_at=now,
+        )
+        page = browser.post(job_url, job_data)
+        self.assertEqual(page.status_code, 302, getattr(page.context and page.context["adminform"].form, "errors", ""))
+        for row in (job, sibling, sibling_visit, visited, completed):
+            row.refresh_from_db()
+        self.assertEqual(job.status, "cancelled")
+        self.assertEqual(sibling.status, "cancelled")
+        self.assertEqual(sibling_visit.status, "cancelled")
+        self.assertEqual(completed.status, "completed")
+        self.assertEqual(completed.completed_at, now)
+        self.assertEqual(visited.status, "confirmed")
+        self.assertEqual(m.ServiceAppointment.objects.filter(job_equipment__job=job).count(), 4)
+
+    def test_category_a_reject_new_appointments_and_stale_reschedules(self):
+        machine, _ = self.machine_and_technician()
+        now = timezone.now()
+        visit = m.ServiceAppointment.objects.create(
+            job_equipment=machine, purpose="repair", status="confirmed",
+            scheduled_start=now + timedelta(days=2), scheduled_end=now + timedelta(days=2, hours=1),
+        )
+        req = m.RescheduleRequest.objects.create(
+            appointment=visit, requested_by=self.owner, original_start=visit.scheduled_start,
+            original_end=visit.scheduled_end, appointment_version=1,
+            proposed_date=timezone.localdate()+timedelta(days=3), reason="Change shift",
+            status="alternative", alternative_date=timezone.localdate()+timedelta(days=4),
+        )
+        # Reproduce a legacy inconsistency without running the new cancellation workflow.
+        m.ServiceJob.objects.filter(pk=machine.job_id).update(status="cancelled")
+        with self.assertRaises(ValidationError):
+            m.ServiceAppointment(
+                job_equipment=m.JobEquipment.objects.get(pk=machine.pk), purpose="repair",
+                scheduled_start=now+timedelta(days=5), scheduled_end=now+timedelta(days=5,hours=1),
+            ).full_clean()
+        browser = Client()
+        browser.force_login(self.staff)
+        field = browser.get(reverse("admin:web_serviceappointment_add")).context["adminform"].form.fields["job_equipment"]
+        self.assertNotIn(machine, field.queryset)
+        self.assertIn(machine, browser.get(reverse(
+            "admin:web_serviceappointment_change", args=[visit.pk],
+        )).context["adminform"].form.fields["job_equipment"].queryset)
+        payload = self.client.get(C + "maintenance/").data
+        self.assertFalse(next(v for v in payload["appointments"] if v["id"] == visit.pk)["can_reschedule"])
+        self.assertFalse(next(r for r in payload["reschedule_requests"] if r["id"] == req.pk)["can_accept_alternative"])
+        self.post(C + f"reschedules/{req.pk}/respond/", {"action": "accept_alternative"}, 400)
+        self.client.force_authenticate(self.staff)
+        self.post(S + f"reschedules/{req.pk}/review/", {
+            "action": "confirm", "start": (now+timedelta(days=4)).isoformat(),
+            "end": (now+timedelta(days=4,hours=1)).isoformat(),
+        }, 400)
+        req.refresh_from_db()
+        self.assertEqual(req.status, "alternative")
+        # The normal staff UI must retain the ability to decline a legacy request,
+        # without offering or accepting any scheduling operation.
+        review = reverse("portal-workflow", args=["visit-review", req.pk])
+        self.assertContains(browser.get(reverse("admin:web_reschedulerequest_changelist")), review)
+        self.assertEqual(
+            list(browser.get(review).context["form"].fields["action"].choices),
+            [("reject", "Decline")],
+        )
+        original_window = (visit.scheduled_start, visit.scheduled_end, visit.schedule_version)
+        for action in ("confirm", "alternative"):
+            response = browser.post(review, {
+                "action": action, "date": str(timezone.localdate()+timedelta(days=4)),
+                "start": (now+timedelta(days=4)).isoformat(),
+                "end": (now+timedelta(days=4,hours=1)).isoformat(),
+            })
+            self.assertIn("action", response.context["form"].errors)
+            req.refresh_from_db()
+            self.assertEqual(req.status, "alternative")
+        self.assertEqual(browser.post(review, {"action": "reject"}).status_code, 302)
+        req.refresh_from_db()
+        self.assertEqual(req.status, "rejected")
+        visit.refresh_from_db()
+        self.assertEqual((visit.scheduled_start, visit.scheduled_end, visit.schedule_version), original_window)
+        self.assertNotContains(browser.get(reverse("admin:web_reschedulerequest_changelist")), review)
+
+    def test_category_a_amc_due_dates_only_for_covered_maintenance(self):
+        machine, _ = self.machine_and_technician()
+        now = timezone.now()
+        today = timezone.localdate()
+        contract = m.AMCContract.objects.create(
+            company=self.co, contract_number="TEST-A", start_date=today, end_date=today+timedelta(days=365),
+            status="active", service_interval_months=3,
+        )
+        machine.amc_coverage = m.AMCEquipmentCoverage.objects.create(
+            equipment=self.e, contract=contract, internal_reference="A", start_date=today,
+            end_date=contract.end_date,
+        )
+        machine.save(update_fields=["amc_coverage"])
+        visits = {}
+        for purpose in ("inspection", "repair", "maintenance"):
+            visits[purpose] = m.ServiceAppointment.objects.create(
+                job_equipment=machine, purpose=purpose, original_due_date=today,
+                scheduled_start=now+timedelta(days=3), scheduled_end=now+timedelta(days=4),
+            )
+        rows = {row["id"]: row for row in self.client.get(C+"maintenance/").data["appointments"]}
+        for purpose, visit in visits.items():
+            row = rows[visit.pk]
+            self.assertEqual(row["timezone"], self.r.timezone)
+            self.assertEqual(row["amc_due_date"], today if purpose=="maintenance" else None)
+            self.assertTrue(row["is_amc"])
+
+    def test_category_a_completion_previous_version_choices(self):
+        machine, tech = self.machine_and_technician()
+        other = m.JobEquipment.objects.create(job=self.job(), equipment=self.e, suffix="B")
+        first = m.JobCompletionCard.objects.create(
+            job_equipment=machine, technician=tech, completed_at=timezone.now(),
+        )
+        unrelated = m.JobCompletionCard.objects.create(
+            job_equipment=other, technician=tech, completed_at=timezone.now(),
+        )
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("admin:web_jobcompletioncard_add")
+        for version, expected in ((1, []), (2, [first]), ("bad", [])):
+            field = browser.get(url, {"choice_job_equipment": machine.pk, "choice_version": version}).context["adminform"].form.fields["previous_version"]
+            self.assertEqual(list(field.queryset), expected)
+            self.assertNotIn(unrelated, field.queryset)
+
+    def test_category_a_quotation_documents_keep_versions_not_duplicate_snapshots(self):
+        from customer.records import jobs_for
+        from web.staff_forms import task_available
+
+        report = self.report()
+        first = self.quote(report)
+        first.status = "rejected"
+        first.decided_at = timezone.now()
+        first.total = first.subtotal = Decimal("100")
+        first.save()
+        second = m.Quotation.objects.create(
+            job_equipment=first.job_equipment, inspection_report=report,
+            region=self.r, currency="SAR", number=first.number, version=2,
+            previous_version=first, status="approved", sent_at=first.sent_at,
+            expires_at=first.expires_at, decided_at=timezone.now(),
+            total=Decimal("150"), subtotal=Decimal("150"),
+        )
+        template = m.DocumentTemplate.objects.filter(document_type="quotation", is_active=True).first()
+        docs = []
+        for source, state in ((first,"sent"), (first,"rejected"), (second,"sent"), (second,"approved")):
+            docs.append(m.GeneratedDocument.objects.create(
+                quotation=source, template=template, document_number=source.number,
+                visibility="customer", status="ready", published_at=timezone.now(),
+                file="synthetic.pdf", data_snapshot={"source_status": state},
+            ))
+        jobs = jobs_for(self.co)
+        links = jobs[0]["machines"][0]["documents"]
+        self.assertEqual([(d["id"],d["version"],d["status"]) for d in links],
+                         [(docs[1].pk,1,"rejected"),(docs[3].pk,2,"approved")])
+        self.assertEqual(m.GeneratedDocument.objects.filter(quotation__in=[first,second]).count(),4)
+        rows = {q["id"]: q for q in self.client.get(C+"maintenance/").data["quotations"]}
+        self.assertFalse(rows[first.pk]["is_current"])
+        self.assertTrue(rows[second.pk]["is_current"])
+        self.assertFalse(task_available(self.staff,"quotation-publish",first))
+        browser = Client()
+        browser.force_login(self.staff)
+        url = reverse("admin:web_quotation_changelist")
+        self.assertEqual([q.pk for q in browser.get(url).context["cl"].result_list], [second.pk])
+        self.assertEqual({q.pk for q in browser.get(url, {"versions":"all"}).context["cl"].result_list},
+                         {first.pk,second.pk})
+        history = browser.get(url, {"versions": "all", "job_equipment__id__exact": first.job_equipment_id})
+        self.assertEqual({q.pk for q in history.context["cl"].result_list}, {first.pk, second.pk})
+        page = browser.get(reverse("admin:web_quotation_change", args=[first.pk]))
+        self.assertContains(page, "Open v2")
+        self.assertContains(page, "View history")
+        self.assertNotContains(page, reverse("portal-workflow", args=["quotation-publish", first.pk]))

@@ -16,6 +16,7 @@ from web.models import (
     Quotation,
     ServiceUpdate,
 )
+from web.work_lifecycle import work_open
 from .documents import file_url, pdfs
 from .ledger import invoice_ledger
 from .permissions import IsCustomer
@@ -51,10 +52,11 @@ def visit_row(v):
         "site_id": m.job.site_id,
         "equipment_id": m.equipment_id,
         "reference": m.reference,
-        "amc_due_date": v.original_due_date,
+        "timezone": m.job.region.timezone,
+        "amc_due_date": v.original_due_date if v.purpose == "maintenance" and m.amc_coverage_id else None,
         "is_amc": bool(m.amc_coverage_id),
         "technician": v.technician.user.get_full_name() if v.technician_id else None,
-        "can_reschedule": v.status in ("planned", "confirmed")
+        "can_reschedule": work_open(m) and v.status in ("planned", "confirmed")
         and not v.actual_arrival and not v.actual_end
         and v.scheduled_start > timezone.now()
         and not open_req,
@@ -68,7 +70,7 @@ def visit_row(v):
 
 def jobs_for(c):
     jobs = (
-        c.jobs.select_related("site__region")
+        c.jobs.select_related("site__region", "region")
         .prefetch_related(
             "machines__equipment__equipment_type",
             "machines__quotations",
@@ -81,25 +83,42 @@ def jobs_for(c):
     updates = defaultdict(list)
     for u in ServiceUpdate.objects.filter(job_equipment__job__company=c, visibility="customer"):
         updates[u.job_equipment_id].append(fields(u, "id", "status", "message", "event_at"))
-    docs = defaultdict(list)
+    # Keep one PDF per actual source version, not one per status snapshot.
+    # Prefer a PDF matching the source's current status, then newest publication.
+    chosen = {}
     for p in pdfs(c).select_related(
         "inspection_report", "completion_card", "quotation", "template"
-    ):
+    ).order_by("published_at", "pk"):
         src = p.inspection_report or p.completion_card or p.quotation
-        if src:
-            docs[src.job_equipment_id].append(
-                {
-                    "id": p.pk,
-                    "document_type": p.template.document_type,
-                    "document_number": p.document_number,
-                    "status": src.status,
-                    "file_url": file_url("pdf", p.pk),
-                }
-            )
+        if not src:
+            continue
+        kind = p.template.document_type
+        key = (kind, src.pk)
+        matches = (p.data_snapshot or {}).get("source_status") == src.status
+        previous = chosen.get(key)
+        if previous is None or matches or not previous[0]:
+            chosen[key] = (matches, src, p)
+    docs = defaultdict(list)
+    order = {"inspection": 0, "quotation": 1, "completion": 2}
+    for _, src, p in sorted(
+        chosen.values(),
+        key=lambda item: (order.get(item[2].template.document_type, 3),
+                          item[1].version, item[1].pk),
+    ):
+        docs[src.job_equipment_id].append({
+            "id": p.pk,
+            "source_id": src.pk,
+            "version": src.version,
+            "document_type": p.template.document_type,
+            "document_number": p.document_number,
+            "status": "expired" if p.quotation_id and src.is_expired else src.status,
+            "file_url": file_url("pdf", p.pk),
+        })
     result = []
     for j in jobs:
         machines = []
         for m in j.machines.all():
+            m.job = j
             quotes = list(m.quotations.all())
             public_summary = next(
                 (q.customer_summary for q in quotes if q.status == "approved"), ""
@@ -108,7 +127,7 @@ def jobs_for(c):
                 (
                     v
                     for v in m.appointments.all()
-                    if v.scheduled_start > timezone.now() and v.status in ("planned", "confirmed")
+                    if work_open(m) and v.scheduled_start > timezone.now() and v.status in ("planned", "confirmed")
                     and not v.actual_arrival and not v.actual_end
                 ),
                 key=lambda v: v.scheduled_start,
@@ -147,6 +166,7 @@ def jobs_for(c):
                         }
                         for q in quotes
                         if q.status == "sent" and not q.is_expired
+                        and not any(other.version > q.version and other.status != "draft" for other in quotes)
                     ],
                     "updates": updates[m.pk],
                     "documents": docs[m.pk],

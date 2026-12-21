@@ -561,6 +561,9 @@ class JobEquipment(Record):
         return f"{self.job_id}{self.suffix}"
 
     def clean(self):
+        if self.job_id and self.job.status in ("completed", "closed", "cancelled"):
+            if self._state.adding or not type(self).objects.filter(pk=self.pk, job_id=self.job_id).exists():
+                raise ValidationError({"job": "Choose an open job for new equipment."})
         if self.job_id and self.equipment_id:
             require_match(
                 self.job.company_id,
@@ -634,6 +637,19 @@ class ServiceAppointment(Record):
         ]
 
     def clean(self):
+        if self.job_equipment_id and self.status in ("planned", "confirmed", "in_progress"):
+            from .work_lifecycle import work_open
+            if not work_open(self.job_equipment):
+                # Allow unchanged historical associations and ordinary corrections,
+                # but never create or rebook an active visit for closed work.
+                schedule = {
+                    name: getattr(self, name) for name in (
+                        "job_equipment_id", "technician_id", "assignment_id", "purpose",
+                        "status", "scheduled_start", "scheduled_end", "actual_arrival",
+                    )
+                }
+                if self._state.adding or not type(self).objects.filter(pk=self.pk, **schedule).exists():
+                    raise ValidationError({"job_equipment": "Choose open work for an active appointment."})
         if self.assignment_id:
             require_match(
                 self.job_equipment_id,

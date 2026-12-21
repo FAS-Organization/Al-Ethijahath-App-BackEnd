@@ -87,10 +87,14 @@ def dashboard(request):
     pending = RescheduleRequest.objects.filter(
         appointment_id=OuterRef("pk"), status__in=["pending", "alternative"]
     )
+    from web.work_lifecycle import TERMINAL_JOBS, TERMINAL_MACHINES
     upcoming = ServiceAppointment.objects.annotate(has_pending=Exists(pending)).filter(
         job_equipment__job__company=c,
         status__in=["planned", "confirmed"],
         scheduled_start__gt=timezone.now(), actual_arrival=None, actual_end=None,
+        job_equipment__completed_at=None,
+    ).exclude(job_equipment__job__status__in=TERMINAL_JOBS).exclude(
+        job_equipment__status__in=TERMINAL_MACHINES,
     )
     return Response(
         {

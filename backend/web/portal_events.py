@@ -195,6 +195,9 @@ def rescheduled(sender, instance, raw=False, **kwargs):
         else:
             title = "Reschedule request declined"
             message = (
+                f"Your reschedule request for service {ref} has been closed because the work or appointment was cancelled."
+                if (v.status == "cancelled" or v.job_equipment.status == "cancelled"
+                    or v.job_equipment.job.status == "cancelled") else
                 f"Your reschedule request for service {ref} has been declined. "
                 "Your existing appointment remains unchanged."
             )

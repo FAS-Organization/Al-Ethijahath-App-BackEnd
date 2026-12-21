@@ -12,6 +12,7 @@ from django.views.decorators.http import require_POST
 from . import models as m
 from .appointment_schedule import ACTIVE_APPOINTMENT_STATUSES, OPEN_RESCHEDULE_STATUSES
 from .staff_events import regional, send
+from .work_lifecycle import lock_machine
 
 SALT = "web.visit-attendance.v1"
 
@@ -76,15 +77,17 @@ def record(request):
     except (signing.BadSignature, ValueError, TypeError):
         raise Http404
 
+    target = get_object_or_404(m.ServiceAppointment, pk=pk, technician=profile)
+    machine = lock_machine(target.job_equipment_id)
     visit = get_object_or_404(m.ServiceAppointment.objects.select_for_update(),
-                              pk=pk, technician=profile)
+                              pk=pk, technician=profile, job_equipment=machine)
     destination = redirect("admin:web_serviceappointment_change", visit.pk)
     if (not assignment_id or visit.schedule_version != version or visit.assignment_id != assignment_id
             or visit.updated_at.isoformat() != revision):
         messages.warning(request, "This appointment has changed. Check the current visit details.")
         return destination
     # Lock the same machine and assignment rows as dispatch before checking ownership.
-    visit.job_equipment = m.JobEquipment.objects.select_for_update().get(pk=visit.job_equipment_id)
+    visit.job_equipment = machine
     visit.assignment = m.JobAssignment.objects.select_for_update().get(pk=assignment_id)
     visit.has_open_request = visit.reschedule_requests.filter(status__in=OPEN_RESCHEDULE_STATUSES).exists()
     now = timezone.now()

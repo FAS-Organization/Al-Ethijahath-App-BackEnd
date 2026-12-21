@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from web.appointment_schedule import (
     OPEN_RESCHEDULE_STATUSES as OPEN, duplicate_appointment_message, record_schedule_change,
 )
+from web.work_lifecycle import lock_machine, work_open
 from web.models import (
     AMCEquipmentCoverage,
     AMCMonthlySummary,
@@ -44,7 +45,8 @@ def confirmed_windows(ids):
 def can_accept(r):
     v = r.appointment
     return bool(
-        r.status == "alternative" and not r.alternative_accepted_at
+        work_open(v.job_equipment)
+        and r.status == "alternative" and not r.alternative_accepted_at
         and r.alternative_date
         and r.alternative_date > timezone.localdate(timezone=ZoneInfo(v.job_equipment.job.region.timezone))
         and v.schedule_version == r.appointment_version
@@ -60,10 +62,11 @@ def row_data(r, windows=None):
         start, end = windows.get((str(r.appointment_id), r.pk), (None, None))
     m = r.appointment.job_equipment
     return {
-        **fields(r, "id", "appointment_id", "original_start", "reason", "alternative_date"),
+        **fields(r, "id", "appointment_id", "original_start", "original_end", "reason", "alternative_date"),
         "reference": m.reference,
         "equipment_id": m.equipment_id,
         "requested_date": r.proposed_date,
+        "timezone": m.job.region.timezone,
         "confirmed_start": start,
         "confirmed_end": end,
         "can_accept_alternative": can_accept(r),
@@ -84,7 +87,7 @@ def schedule(request):
     machines = JobEquipment.objects.filter(job__company=c, equipment__company=c)
     visits = (
         ServiceAppointment.objects.filter(job_equipment__in=machines)
-        .select_related("job_equipment__job", "technician__user")
+        .select_related("job_equipment__job__region", "technician__user")
         .prefetch_related("reschedule_requests")
         .order_by("scheduled_start")
     )
@@ -129,6 +132,11 @@ def schedule(request):
                 "pdf_url": file_url("monthly", s.pk) if s.file else None,
             }
         )
+    quotations = quotes_for(c)
+    current = {}
+    for q in quotations:
+        machine_id = q["job_equipment"]["id"]
+        current[machine_id] = max(current.get(machine_id, 0), q["version"])
     return Response(
         {
             "is_demo": False,
@@ -211,8 +219,9 @@ def schedule(request):
                     "status": "pending" if q["status"] == "sent" else q["status"],
                     "currency": q["currency"],
                     "amount": q["total"],
+                    "is_current": q["version"] == current[q["job_equipment"]["id"]],
                 }
-                for q in quotes_for(c)
+                for q in quotations
                 if q["status"] != "superseded"
             ],
             "inspections": [
@@ -242,13 +251,17 @@ def schedule(request):
 @permission_classes([IsCustomer])
 @transaction.atomic
 def request_date(request, pk):
-    v = get_object_or_404(
-        ServiceAppointment.objects.select_for_update(),
-        pk=pk,
+    target = get_object_or_404(
+        ServiceAppointment.objects, pk=pk,
         job_equipment__job__company=request.user.customer_company,
     )
+    machine = lock_machine(target.job_equipment_id)
+    v = get_object_or_404(ServiceAppointment.objects.select_for_update(),
+                          pk=pk, job_equipment=machine)
+    v.job_equipment = machine
     if (
-        v.status not in ("planned", "confirmed")
+        not work_open(machine)
+        or v.status not in ("planned", "confirmed")
         or v.actual_arrival or v.actual_end
         or v.scheduled_start <= timezone.now()
         or v.reschedule_requests.filter(status__in=OPEN).exists()
@@ -281,18 +294,22 @@ def request_date(request, pk):
 @permission_classes([IsCustomer])
 @transaction.atomic
 def respond(request, pk):
-    r = get_object_or_404(
-        RescheduleRequest.objects.select_for_update(),
-        pk=pk,
-        appointment__job_equipment__job__company=request.user.customer_company,
+    target = get_object_or_404(
+        RescheduleRequest.objects.select_related("appointment"),
+        pk=pk, appointment__job_equipment__job__company=request.user.customer_company,
     )
+    machine = lock_machine(target.appointment.job_equipment_id)
+    v = get_object_or_404(ServiceAppointment.objects.select_for_update(),
+                          pk=target.appointment_id, job_equipment=machine)
+    v.job_equipment = machine
+    r = get_object_or_404(RescheduleRequest.objects.select_for_update(), pk=pk, appointment=v)
+    r.appointment = v
     if r.status not in OPEN:
         raise ValidationError("This request is closed.")
     action = request.data.get("action")
     if action == "withdraw":
         r.status = "withdrawn"
     elif action == "accept_alternative":
-        r.appointment = ServiceAppointment.objects.select_for_update().get(pk=r.appointment_id)
         offered = str(r.alternative_date)
         if not can_accept(r) or request.data.get("alternative_date", offered) != offered:
             raise ValidationError("This alternative is unavailable. Refresh your schedule.")
@@ -308,9 +325,14 @@ def respond(request, pk):
 @permission_classes([IsAdminUser])
 @transaction.atomic
 def review(request, pk):
-    r = get_object_or_404(RescheduleRequest.objects.select_for_update(), pk=pk)
-    v = ServiceAppointment.objects.select_for_update().get(pk=r.appointment_id)
-    region = v.job_equipment.job.region
+    target = get_object_or_404(RescheduleRequest.objects.select_related("appointment"), pk=pk)
+    machine = lock_machine(target.appointment.job_equipment_id)
+    v = get_object_or_404(ServiceAppointment.objects.select_for_update(),
+                          pk=target.appointment_id, job_equipment=machine)
+    v.job_equipment = machine
+    r = get_object_or_404(RescheduleRequest.objects.select_for_update(), pk=pk, appointment=v)
+    r.appointment = v
+    region = machine.job.region
     staff_region(request.user, "web.change_reschedulerequest", region.pk)
     if r.status not in OPEN or r.appointment_version != v.schedule_version:
         raise ValidationError("The request is closed or the schedule has changed.")
@@ -319,6 +341,11 @@ def review(request, pk):
         request.data,
         "action",
     )
+    if action != "reject" and (
+        not work_open(machine) or v.status not in ("planned", "confirmed")
+        or v.actual_arrival or v.actual_end
+    ):
+        raise ValidationError("This work is closed or the visit has already started.")
     tz = ZoneInfo(region.timezone)
     if action == "alternative":
         date = value(serializers.DateField(), request.data, "date")
