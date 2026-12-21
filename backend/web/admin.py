@@ -23,6 +23,17 @@ class CustomUserCreationForm(UserCreationForm):
 
 
 class CustomUserChangeForm(UserChangeForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if "password" in self.fields:
+            password = self["password"]
+            # The read-only password widget has no label target, so the admin
+            # template skips the help ID that the widget still references.
+            if password.auto_id and password.help_text and not password.id_for_label:
+                password.help_text = format_html(
+                    '<span id="{}_helptext">{}</span>', password.auto_id, password.help_text
+                )
+
     class Meta(UserChangeForm.Meta):
         model = models.User
         fields = "__all__"

@@ -155,6 +155,19 @@ class SuperuserManagement:
 
 class ScopedAdmin(UTCDateTimeAdminMixin, admin.ModelAdmin):
     job_reference_fields = ()
+    upload_labels = {
+        (m.Equipment, "photo"): "Equipment photo",
+        (m.AMCContract, "contract_file"): "AMC contract file",
+        (m.ServiceJob, "request_photo"): "Service request photo",
+    }
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        field = super().formfield_for_dbfield(db_field, request, **kwargs)
+        label = self.upload_labels.get((self.model, db_field.name))
+        if label and field is not None:
+            # Keep the fieldset legend and Django's existing file/clear controls.
+            field.widget.attrs.setdefault("aria-label", label)
+        return field
 
     def get_search_fields(self, request):
         fields = super().get_search_fields(request)

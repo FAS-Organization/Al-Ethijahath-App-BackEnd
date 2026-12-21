@@ -14,6 +14,11 @@ for (const input of document.querySelectorAll('input[data-signature-pad]')) {
   const clear = document.createElement('button')
   clear.type = 'button'
   clear.textContent = 'Clear signature'
+  if (input.name.endsWith('customer_signature')) {
+    clear.setAttribute('aria-label', 'Clear signature for customer')
+  } else if (input.name.endsWith('technician_signature')) {
+    clear.setAttribute('aria-label', 'Clear signature for technician')
+  }
   input.before(pad, clear)
   let pointer = null
 
