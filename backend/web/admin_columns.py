@@ -32,6 +32,43 @@ def machine_context(path):
     )
 
 
+def job_type(path):
+    return column("Job type", f"{path}__get_job_type_display",
+                  ordering=f"{path}__job_type", transform=lambda display: display())
+
+
+def amc_reference(path):
+    return column(
+        "AMC reference", path, ordering=f"{path}__contract__contract_number",
+        transform=lambda coverage: f"{coverage.contract.contract_number} · {coverage.internal_reference}",
+    )
+
+
+def format_money(value):
+    return f"{value:,.2f}"
+
+
+def format_quantity(value):
+    # Strip only fractional trailing zeroes; retain all meaningful precision.
+    rendered = format(value, "f")
+    return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
+
+
+def invoice_line_amount(heading, field):
+    def amount(row):
+        return f"{format_money(getattr(row, field))} {row.invoice.currency}"
+
+    amount.__name__ = field
+    return admin.display(description=heading, ordering=field)(amount)
+
+
+@admin.display(description="Original AMC due date", ordering="original_due_date")
+def original_amc_due_date(row):
+    if row.purpose == m.ServiceAppointment.Purpose.MAINTENANCE and row.job_equipment.amc_coverage_id:
+        return row.original_due_date
+    return None
+
+
 def invoice_reference(path):
     return column("Invoice", path, ordering=f"{path}__number", transform=str)
 
@@ -92,6 +129,8 @@ LIST_COLUMNS = {
     m.RentalOrder: (column("Order", "pk", transform=lambda pk: f"RNT-{pk}"),),
     m.JobAssignment: (
         identifier("Assignment"), *machine_context("job_equipment"),
+        job_type("job_equipment__job"), amc_reference("job_equipment__amc_coverage"),
+        column("Requested date", "job_equipment__job__requested_date"),
     ),
     m.RescheduleRequest: (
         identifier("Request"), *machine_context("appointment__job_equipment"),
@@ -105,7 +144,9 @@ LIST_COLUMNS = {
     ),
     m.ServiceAppointment: (
         identifier("Appointment"), "purpose", "status",
-        *machine_context("job_equipment"), "scheduled_start",
+        *machine_context("job_equipment"), job_type("job_equipment__job"),
+        amc_reference("job_equipment__amc_coverage"), original_amc_due_date,
+        "scheduled_start", "scheduled_end",
     ),
     m.ServiceAttachment: (
         identifier("Attachment"), "category", "caption",
@@ -137,12 +178,15 @@ LIST_COLUMNS = {
     m.Invoice: (
         invoice_number,
         "status", "payment_status", "company", column("Job", "job_id", transform=lambda pk: f"Job {pk}"),
-        column("Job site", "job__site__name"), "total", "paid_amount", "credited_amount",
-        "pending_amount", "currency",
+        column("Job site", "job__site__name"),
+        column("Total", "total", transform=format_money), "paid_amount", "credited_amount",
+        "pending_amount", "currency", "due_date_display",
     ),
     m.InvoiceLine: (
         identifier("Line"), invoice_reference("invoice"), invoice_company,
-        "description", "quantity", "line_total", "display_order",
+        "description", column("Quantity", "quantity", transform=format_quantity),
+        invoice_line_amount("Unit price", "unit_price"), invoice_line_amount("Line total", "line_total"),
+        "display_order",
     ),
     m.Payment: (
         identifier("Payment"), invoice_reference("invoice"), invoice_company,

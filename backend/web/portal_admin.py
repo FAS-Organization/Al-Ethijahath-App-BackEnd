@@ -11,7 +11,7 @@ from django.db.models import (
 )
 from django.db.models.functions import Cast, Coalesce, Concat, Round
 from django.urls import reverse
-from django.utils import timezone
+from django.utils import formats, timezone
 from django.utils.html import format_html, format_html_join
 
 from . import models as m, visit_attendance
@@ -24,7 +24,7 @@ from .appointment_schedule import (
     record_schedule_change,
 )
 from .inspection_state import FINALIZED_INTERNAL, inspection_status_label, is_finalized_internal
-from .admin_columns import LIST_COLUMNS
+from .admin_columns import LIST_COLUMNS, amc_reference, format_money
 from .admin_fields import UTCDateTimeAdminMixin
 from .admin_labels import ADMIN_LABELS, staff_label
 from .related_choices import DEPENDENCIES, dependent_form
@@ -139,6 +139,35 @@ def scoped(queryset, user):
     return queryset
 
 
+def can_view_amc_reference(user):
+    return all(
+        user.has_perm(f"web.view_{model}") or user.has_perm(f"web.change_{model}")
+        for model in ("amccontract", "amcequipmentcoverage")
+    )
+
+
+def can_view_visits(user):
+    return user.has_perm("web.view_serviceappointment") or user.has_perm("web.change_serviceappointment")
+
+
+def with_first_open_visit(rows, user, **relation):
+    """Show an actual open booking, never a requested or completed date."""
+    if not can_view_visits(user):
+        return rows
+    visits = scoped(m.ServiceAppointment.objects.all(), user).filter(
+        job_equipment__in=scoped(m.JobEquipment.objects.all(), user).order_by().values("pk"),
+        status__in=ACTIVE_APPOINTMENT_STATUSES,
+        actual_end__isnull=True,
+        **relation,
+    ).order_by("scheduled_start", "pk")
+    return rows.annotate(_first_open_visit=Subquery(visits.values("scheduled_start")[:1]))
+
+
+@admin.display(description="First open visit", ordering="_first_open_visit")
+def first_open_visit(row):
+    return row._first_open_visit
+
+
 class SuperuserManagement:
     # Staff cannot grant themselves privileges by editing users or groups.
     def has_module_permission(self, request):
@@ -216,16 +245,25 @@ class ScopedAdmin(UTCDateTimeAdminMixin, admin.ModelAdmin):
     def get_list_display(self, request):
         columns = super().get_list_display(request)
         if self.model in LIST_COLUMNS:
-            return (
+            columns = (
                 *LIST_COLUMNS[self.model],
                 *(field for field in columns if field not in ("__str__", "record_label", "id")),
             )
-        if self.model in ADMIN_LABELS:
-            return tuple(
+        elif self.model in ADMIN_LABELS:
+            columns = tuple(
                 "record_label" if column in ("__str__", "id") else column
                 for column in columns
             )
-        return columns
+        # Operational context must not expose contracts/appointments to roles
+        # that lack the corresponding read or change permission.
+        hidden = set()
+        if not can_view_amc_reference(request.user):
+            hidden.update(("amc_reference", "original_amc_due_date"))
+        if not can_view_visits(request.user):
+            hidden.add("first_open_visit")
+        return tuple(
+            field for field in columns if getattr(field, "__name__", field) not in hidden
+        )
 
     @admin.display(description="Record")
     def record_label(self, obj):
@@ -393,12 +431,16 @@ class WorkflowAdmin(ScopedAdmin):
         def available_links():
             for key, label in self.tasks:
                 if task_available(request.user, key, obj):
-                    yield key, format_html(
-                        '<a href="{}">{}</a>', reverse("portal-workflow", args=(key, obj.pk)), label
-                    )
+                    for link in self.task_links(request, obj, key, label):
+                        yield key, link
 
         return format_html_join(
             " · ", "{}", ((link,) for link in self.action_links(request, obj, available_links()))
+        )
+
+    def task_links(self, request, obj, key, label):
+        yield format_html(
+            '<a href="{}">{}</a>', reverse("portal-workflow", args=(key, obj.pk)), label
         )
 
     def action_links(self, request, obj, links):
@@ -815,19 +857,25 @@ class InvoiceAdmin(CommercialAdmin):
     def payment_status(self, obj):
         return PAYMENT_STATUS_LABELS[obj._ledger_payment_status]
 
+    @admin.display(description="Due date", ordering="due_date")
+    def due_date_display(self, obj):
+        day = formats.date_format(obj.due_date, "DATE_FORMAT")
+        # Keep the indication in the date cell to avoid another wide column.
+        return format_html("{}<br><strong>Overdue</strong>", day) if obj._ledger_overdue else day
+
     @admin.display(description="Paid amount", ordering="_ledger_paid")
     def paid_amount(self, obj):
-        return f"{obj._ledger_paid:,.2f}"
+        return format_money(obj._ledger_paid)
 
     @admin.display(description="Credited amount", ordering="_ledger_credited")
     def credited_amount(self, obj):
-        return f"{obj._ledger_credited:,.2f}"
+        return format_money(obj._ledger_credited)
 
     @admin.display(description="Pending amount", ordering="_ledger_balance")
     def pending_amount(self, obj):
         if obj.status == m.Invoice.Status.DRAFT:
             return None
-        return f"{obj._ledger_balance:,.2f}"
+        return format_money(obj._ledger_balance)
 
 
 class CommercialLineForm(forms.ModelForm):
@@ -1149,21 +1197,34 @@ class ServiceJobAdmin(WorkCancellationAdmin, ScopedAdmin):
     search_fields = ("id__exact", "company__name", "site__name", "description")
     list_filter = ("status", "job_type")
 
-    list_display = ("__str__", "company", "job_site", "job_equipment")
+    list_display = (
+        "__str__", "job_type", "status", "company", "job_site", "job_equipment",
+        "amc_reference", "requested_date", first_open_visit,
+    )
 
     def get_queryset(self, request):
         machines = (
             scoped(m.JobEquipment.objects.all(), request.user)
-            .select_related("equipment")
+            .select_related("equipment", "amc_coverage__contract")
             .order_by("suffix", "pk")
         )
-        return (
+        rows = (
             super().get_queryset(request)
             .select_related("company", "site")
             .prefetch_related(
                 Prefetch("machines", queryset=machines, to_attr="visible_job_equipment")
             )
         )
+        return with_first_open_visit(rows, request.user, job_equipment__job_id=OuterRef("pk"))
+
+    @admin.display(description="AMC reference", empty_value="—")
+    def amc_reference(self, obj):
+        # A parent job may contain several machines under different contracts.
+        references = dict.fromkeys(
+            machine.amc_coverage.contract.contract_number
+            for machine in obj.visible_job_equipment if machine.amc_coverage_id
+        )
+        return ", ".join(references) or None
 
     @admin.display(description="Job site", ordering="site__name")
     def job_site(self, obj):
@@ -1197,12 +1258,46 @@ class MachineAdmin(WorkCancellationAdmin, WorkflowAdmin):
         "job_company",
         "job_site",
         "equipment",
+        "job_type",
         "work_status",
+        amc_reference("amc_coverage"),
+        "requested_date",
+        first_open_visit,
         "quotation_status",
         "technician_assignments",
         "staff_actions",
     )
     readonly_fields = ("staff_actions", "assigned_technician", "technician_assignments")
+
+    def task_links(self, request, obj, key, label):
+        if key != "assign":
+            yield from super().task_links(request, obj, key, label)
+            return
+
+        assignments = getattr(obj, "visible_assignments", ())
+        labels = {}
+        for purpose in m.JobAssignment.Purpose.values:
+            history = [row for row in assignments if row.purpose == purpose]
+            replaced = {row.previous_assignment_id for row in history}
+            if any(row.status in ("pending", "accepted") for row in history):
+                labels[purpose] = "Reassign technician"
+            elif any(row.status == "declined" and row.pk not in replaced for row in history):
+                labels[purpose] = "Assign another technician"
+            else:
+                labels[purpose] = "Assign technician"
+
+        if len(set(labels.values())) == 1:
+            yield from super().task_links(request, obj, key, next(iter(labels.values())))
+            return
+        # Different visit purposes can have different assignment states. Link
+        # to the same existing form with the appropriate purpose preselected.
+        for purpose, action in labels.items():
+            visit = "Inspection" if purpose == m.JobAssignment.Purpose.INSPECTION else "Repair / maintenance"
+            yield format_html(
+                '<a href="{}">{} ({})</a>',
+                reverse("portal-workflow", args=(key, obj.pk), query={"purpose": purpose}),
+                action, visit,
+            )
 
     def get_form(self, request, obj=None, change=False, **kwargs):
         form = super().get_form(request, obj, change=change, **kwargs)
@@ -1279,6 +1374,14 @@ class MachineAdmin(WorkCancellationAdmin, WorkflowAdmin):
             return tuple(field for field in columns if field != "quotation_status")
         return columns
 
+    @admin.display(description="Job type", ordering="job__job_type")
+    def job_type(self, obj):
+        return obj.job.get_job_type_display()
+
+    @admin.display(description="Requested date", ordering="job__requested_date")
+    def requested_date(self, obj):
+        return obj.job.requested_date
+
     @admin.display(description="Work status", ordering="status")
     def work_status(self, obj):
         return obj.get_status_display()
@@ -1289,8 +1392,9 @@ class MachineAdmin(WorkCancellationAdmin, WorkflowAdmin):
 
     def get_queryset(self, request):
         machines = super().get_queryset(request).select_related(
-            "job__company", "job__site", "equipment"
+            "job__company", "job__site", "equipment", "amc_coverage__contract"
         )
+        machines = with_first_open_visit(machines, request.user, job_equipment_id=OuterRef("pk"))
         if self.can_view_quotation_status(request):
             status = m.Quotation.Status
             now = timezone.now()
@@ -1355,9 +1459,13 @@ class AssignmentAdmin(ReadOnlyOperations):
     tasks = (("assignment-respond", "Accept or decline"),)
     list_display = (
         "id", "technician", "purpose", "work_status", "assignment_status",
-        "staff_actions",
+        "assigned_at", first_open_visit, "staff_actions",
     )
     list_select_related = ("job_equipment", "technician__user")
+
+    def get_queryset(self, request):
+        rows = super().get_queryset(request).select_related("job_equipment__amc_coverage__contract")
+        return with_first_open_visit(rows, request.user, assignment_id=OuterRef("pk"))
 
     def staff_actions(self, request, obj):
         from .repair_inspection import approved_inspection
@@ -1550,7 +1658,7 @@ class AppointmentAdmin(WorkflowAdmin):
 
     def get_queryset(self, request):
         return super().get_queryset(request).select_related(
-            "assignment", "job_equipment__job__region"
+            "assignment", "job_equipment__job__region", "job_equipment__amc_coverage__contract"
         ).annotate(has_open_request=Exists(m.RescheduleRequest.objects.filter(
             appointment_id=OuterRef("pk"), status__in=OPEN_RESCHEDULE_STATUSES,
         )))
@@ -1589,10 +1697,17 @@ class AppointmentAdmin(WorkflowAdmin):
             record_schedule_change(request.user, obj, form.previous_schedule, source="admin")
 
 
+class CustomerSiteAdmin(ScopedAdmin):
+    search_fields = ("name", "company__name", "address", "region__name", "region__code")
+
+
 class EquipmentAdmin(ScopedAdmin):
     search_fields = ("serial_number", "customer_asset_number", "model_name", "brand", "company__name")
-    list_display = ("equipment_reference", "company_name")
+    list_display = ("equipment_reference", "company_name", "site_name")
     list_filter = (("company", admin.RelatedOnlyFieldListFilter), "is_retired")
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("current_site")
 
     @admin.display(description="Equipment", ordering="serial_number")
     def equipment_reference(self, obj):
@@ -1601,6 +1716,10 @@ class EquipmentAdmin(ScopedAdmin):
     @admin.display(description="Company", ordering="company__name")
     def company_name(self, obj):
         return obj.company.name
+
+    @admin.display(description="Current site", ordering="current_site__name")
+    def site_name(self, obj):
+        return obj.current_site.name
 
 
 class RegionAdmin(ScopedAdmin):
@@ -1619,6 +1738,7 @@ ADMIN_CLASSES = {
     m.Region: RegionAdmin,
     m.EquipmentType: admin.ModelAdmin,
     m.Equipment: EquipmentAdmin,
+    m.CustomerSite: CustomerSiteAdmin,
     m.ServiceAppointment: AppointmentAdmin,
     m.AMCEquipmentCoverage: AMCCoverageAdmin,
     m.ServiceJob: ServiceJobAdmin,

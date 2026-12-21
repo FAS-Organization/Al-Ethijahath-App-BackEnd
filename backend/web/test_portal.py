@@ -4846,3 +4846,205 @@ class PortalTests(APITestCase):
         self.assertContains(page, "Open v2")
         self.assertContains(page, "View history")
         self.assertNotContains(page, reverse("portal-workflow", args=["quotation-publish", first.pk]))
+
+    def test_admin_usability_assignment_labels_preserve_visit_purpose(self):
+        self.inbox_fixture()
+        machine = self.assignment.job_equipment
+        browser = self.browser
+        browser.force_login(self.manager.user)
+        url = reverse("admin:web_jobequipment_changelist")
+        base = reverse("portal-workflow", args=["assign", machine.pk])
+        inspection = reverse("portal-workflow", args=["assign", machine.pk], query={"purpose": "inspection"})
+        repair = reverse("portal-workflow", args=["assign", machine.pk], query={"purpose": "repair"})
+
+        def assert_links(inspection_label, repair_label):
+            page = browser.get(url)
+            self.assertContains(page, f'<a href="{inspection}">{inspection_label} (Inspection)</a>', html=True)
+            self.assertContains(page, f'<a href="{repair}">{repair_label} (Repair / maintenance)</a>', html=True)
+
+        assert_links("Reassign technician", "Assign technician")
+        self.assertEqual(browser.get(inspection).context["form"].initial["purpose"], "inspection")
+        self.assertEqual(browser.get(repair).context["form"].initial["purpose"], "repair")
+        self.assignment.status = "accepted"
+        self.assignment.responded_at = timezone.now()
+        self.assignment.save(update_fields=["status", "responded_at"])
+        assert_links("Reassign technician", "Assign technician")
+
+        self.assignment.status = "declined"
+        self.assignment.decline_reason = "Unavailable"
+        self.assignment.ended_at = timezone.now()
+        self.assignment.save(update_fields=["status", "decline_reason", "ended_at"])
+        assert_links("Assign another technician", "Assign technician")
+
+        self.assignment.status = "completed"
+        self.assignment.save(update_fields=["status"])
+        self.assertContains(browser.get(url), f'<a href="{base}">Assign technician</a>', html=True)
+        # Finished inspection must not block a first repair assignment.
+        m.JobAssignment.objects.create(
+            job_equipment=machine, purpose="repair", technician=self.t2, assigned_by=self.manager.user,
+        )
+        assert_links("Assign technician", "Reassign technician")
+        self.assertEqual(machine.assignments.count(), 2)
+
+        machine.status = "cancelled"
+        machine.save(update_fields=["status"])
+        self.assertNotContains(browser.get(url), base)
+        browser.force_login(self.remote.user)
+        self.assertFalse(browser.get(url).context["cl"].result_list)
+        machine.assigned_technician = self.t1
+        machine.status = "not_started"
+        machine.save(update_fields=["assigned_technician", "status"])
+        browser.force_login(self.t1.user)
+        self.assertNotContains(browser.get(url), base)
+
+    def test_admin_usability_job_context_and_scoped_visit_dates(self):
+        from django.contrib.admin.utils import lookup_field
+
+        self.inbox_fixture()
+        machine = self.assignment.job_equipment
+        job = machine.job
+        now = timezone.now()
+        job.job_type = "amc"
+        job.status = "open"
+        job.requested_date = now.date() + timedelta(days=1)
+        job.save(update_fields=["job_type", "status", "requested_date"])
+        contract = m.AMCContract.objects.create(
+            company=self.co, contract_number="ADM-AMC-1",
+            start_date=now.date(), end_date=now.date() + timedelta(days=90), status="active",
+        )
+        coverage = m.AMCEquipmentCoverage.objects.create(
+            contract=contract, equipment=self.e, internal_reference="ADM-COVER-1",
+            start_date=contract.start_date, end_date=contract.end_date,
+        )
+        machine.amc_coverage = coverage
+        machine.assigned_technician = self.t1
+        machine.save(update_fields=["amc_coverage", "assigned_technician"])
+        empty = self.job()
+        empty_machine = m.JobEquipment.objects.create(job=empty, equipment=self.e, suffix="A")
+        m.ServiceAppointment.objects.create(
+            job_equipment=machine, purpose="inspection", status="cancelled",
+            scheduled_start=now, scheduled_end=now + timedelta(hours=1),
+        )
+        scheduled = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=self.t1, assignment=self.assignment,
+            purpose="inspection", status="confirmed",
+            scheduled_start=now + timedelta(days=2), scheduled_end=now + timedelta(days=2, hours=1),
+            original_due_date=job.requested_date,
+        )
+        maintenance = m.ServiceAppointment.objects.create(
+            job_equipment=machine, technician=self.t1, purpose="maintenance", status="planned",
+            scheduled_start=now + timedelta(days=3), scheduled_end=now + timedelta(days=4),
+            original_due_date=job.requested_date,
+        )
+        browser = self.browser
+        browser.force_login(self.manager.user)
+
+        def values(model, row):
+            page = browser.get(reverse(f"admin:web_{model}_changelist"))
+            self.assertEqual(page.status_code, 200)
+            self.assertContains(page, self.site.name)
+            cl = page.context["cl"]
+            record = next(item for item in cl.result_list if item.pk == row.pk)
+            return {
+                getattr(field, "__name__", field): lookup_field(field, record, cl.model_admin)[2]
+                for field in cl.list_display if field != "action_checkbox"
+            }
+
+        for model, row in (("servicejob", job), ("jobequipment", machine), ("jobassignment", self.assignment)):
+            fields = values(model, row)
+            self.assertIn("AMC", str(fields["job_type"]).upper())
+            self.assertIn(contract.contract_number, fields["amc_reference"])
+            self.assertEqual(fields["requested_date"], job.requested_date)
+            self.assertEqual(fields["first_open_visit"], scheduled.scheduled_start)
+
+        for model, row in (("servicejob", empty), ("jobequipment", empty_machine)):
+            fields = values(model, row)
+            self.assertIsNone(fields["amc_reference"])
+            self.assertIsNone(fields["first_open_visit"])
+
+        fields = values("serviceappointment", maintenance)
+        self.assertEqual(fields["scheduled_end"], maintenance.scheduled_end)
+        self.assertEqual(fields["original_amc_due_date"], job.requested_date)
+        self.assertIsNone(values("serviceappointment", scheduled)["original_amc_due_date"])
+
+        browser.force_login(self.t1.user)
+        for model in ("servicejob", "jobequipment", "jobassignment", "serviceappointment"):
+            page = browser.get(reverse(f"admin:web_{model}_changelist"))
+            self.assertEqual(page.status_code, 200)
+            self.assertNotContains(page, contract.contract_number)
+            self.assertNotContains(page, "column-amc_reference")
+
+    def test_admin_usability_site_search_and_equipment_site(self):
+        self.inbox_fixture()
+        self.site.name = "North Warehouse"
+        self.site.address = "Industrial Road 24"
+        self.site.save(update_fields=["name", "address"])
+        self.site2.name = "North Warehouse"
+        self.site2.address = self.site.address
+        self.site2.save(update_fields=["name", "address"])
+        browser = self.browser
+        browser.force_login(self.manager.user)
+        url = reverse("admin:web_customersite_changelist")
+        for term in ("North Warehouse", self.co.name, "Industrial Road 24", self.r.name, self.r.code):
+            page = browser.get(url, {"q": term})
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(list(page.context["cl"].result_list), [self.site])
+        page = browser.get(reverse("admin:web_equipment_changelist"))
+        self.assertContains(page, "Current site")
+        self.assertContains(page, '<td class="field-site_name">North Warehouse</td>', html=True)
+
+    def test_admin_usability_invoice_formatting_due_date_and_line_precision(self):
+        from django.contrib.admin.utils import lookup_field
+        from zoneinfo import ZoneInfo
+
+        now = timezone.now()
+        today = timezone.localdate(now, timezone=ZoneInfo(self.r.timezone))
+        invoice = m.Invoice.objects.create(
+            company=self.co, region=self.r, job=self.job(), currency="SAR",
+            status="issued", number="ADMIN-INV", issued_at=now,
+            subtotal=Decimal("1234.50"), total=Decimal("1234.50"),
+            issue_date=today - timedelta(days=2), due_date=today - timedelta(days=1),
+        )
+        m.Payment.objects.create(
+            invoice=invoice, amount=Decimal("100"), paid_at=now, method="cash",
+        )
+        m.CreditNote.objects.create(
+            invoice=invoice, number="ADMIN-CREDIT", amount=Decimal("10"), reason="Adjustment",
+            created_by=self.staff,
+        )
+        draft = m.Invoice.objects.create(
+            company=self.co, region=self.r, job=self.job(), currency="SAR",
+            status="draft", issue_date=invoice.issue_date, due_date=invoice.due_date,
+        )
+        for quantity in ("100.000", "1.250", "0.125"):
+            m.InvoiceLine.objects.create(
+                invoice=draft, category="part", description=f"Part {quantity}",
+                quantity=Decimal(quantity), unit_price=Decimal("1234.50"),
+                line_total=m.calculate_line_total(Decimal(quantity), Decimal("1234.50")),
+            )
+        browser = Client()
+        browser.force_login(self.staff)
+        page = browser.get(reverse("admin:web_invoice_changelist"))
+        self.assertContains(page, "Due date")
+        self.assertContains(page, '<td class="field-total">1,234.50</td>', html=True)
+        self.assertContains(page, "<strong>Overdue</strong>", html=True, count=1)
+        cl = page.context["cl"]
+        rows = {row.pk: row for row in cl.result_list}
+        self.assertTrue(rows[invoice.pk]._ledger_overdue)
+        self.assertIn("Overdue", cl.model_admin.due_date_display(rows[invoice.pk]))
+        self.assertFalse(rows[draft.pk]._ledger_overdue)
+        self.assertNotIn("Overdue", cl.model_admin.due_date_display(rows[draft.pk]))
+        self.assertEqual(cl.model_admin.pending_amount(rows[invoice.pk]), "1,124.50")
+        self.assertIsNone(cl.model_admin.pending_amount(rows[draft.pk]))
+
+        page = browser.get(reverse("admin:web_invoiceline_changelist"))
+        self.assertContains(page, "Unit price")
+        cl = page.context["cl"]
+        columns = {getattr(field, "__name__", field): field for field in cl.list_display}
+        quantities = set()
+        for row in cl.result_list:
+            get = lambda name: lookup_field(columns[name], row, cl.model_admin)[2]
+            quantities.add(get("quantity"))
+            self.assertEqual(get("unit_price"), "1,234.50 SAR")
+            self.assertEqual(get("line_total"), f"{row.line_total:,.2f} SAR")
+        self.assertEqual(quantities, {"100", "1.25", "0.125"})
