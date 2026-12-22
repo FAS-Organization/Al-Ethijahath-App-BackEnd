@@ -1,0 +1,18 @@
+{% extends "admin/base_site.html" %}
+{% load static staff_bell %}
+{% block extrahead %}
+  {{ block.super }}
+  {% if has_permission and not is_popup %}
+    <link rel="stylesheet" href="{% static 'web/staff-inbox.css' %}">
+    <script defer src="{% static 'web/staff-inbox.js' %}"></script>
+  {% endif %}
+{% endblock %}
+{% block userlinks %}
+  {% if has_permission and not is_popup %}
+    {% staff_summary request as feed %}
+    <details id="staff-bell" data-url="{% url 'staff-inbox-preview' %}">
+      {% include "admin/staff_preview.html" with latest=feed.latest unread=feed.unread %}
+    </details>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}

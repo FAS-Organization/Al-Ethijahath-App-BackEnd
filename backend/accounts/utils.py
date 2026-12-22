@@ -31,6 +31,8 @@ def api_exception_handler(exc, context):
 
 
 def get_role(user):
+    if hasattr(user, "service_access"):
+        return "service_requester"
     if hasattr(user, 'customer_company'):
         return 'customer'
     if user.is_superuser:
@@ -48,8 +50,15 @@ def get_role(user):
 
 
 def user_payload(user):
+    role = get_role(user)
+    company_name = ''
+    if role == 'customer':
+        company_name = user.customer_company.name
+    elif role == 'service_requester':
+        company_name = user.service_access.company.name
     return {
         'name': user.get_full_name() or user.email,
         'email': user.email,
-        'role': get_role(user),
+        'role': role,
+        'company_name': company_name,
     }

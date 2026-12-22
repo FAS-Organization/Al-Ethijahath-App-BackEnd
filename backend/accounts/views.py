@@ -72,12 +72,21 @@ def login_view(request):
     if company is not None and not company.is_active:
         return fail('inactive', 403)
 
+    grant = getattr(user, "service_access", None)
+    if grant and not grant.enabled:
+        return fail("inactive", 403)
     refresh = RefreshToken.for_user(user)
+    if grant:
+        refresh["access_version"] = grant.token_version
     return Response({
         'access': str(refresh.access_token),
         'refresh': str(refresh),
         'user': user_payload(user),
     })
+
+
+def registration_regions():
+    return Region.objects.filter(is_active=True)
 
 
 @api_view(['POST'])
@@ -109,8 +118,16 @@ def register_view(request):
         errors['password'] = ' '.join(exc.messages)
     region = None
     try:
-        region = Region.objects.get(pk=int(data.get('regionId')), is_active=True)
-    except (TypeError, ValueError, Region.DoesNotExist):
+        candidates = registration_regions()
+        if "regionId" in data:
+            # Reject booleans and fractional JSON numbers instead of coercing them to IDs.
+            raw_id = data["regionId"]
+            if not isinstance(raw_id, (str, int)) or not str(raw_id).isdecimal():
+                raise ValueError
+            region = candidates.get(pk=int(raw_id))
+        else:
+            region = candidates.get(name__iexact=str(data.get("region") or "").strip())
+    except (ValueError, Region.DoesNotExist, Region.MultipleObjectsReturned):
         errors['regionId'] = 'Select your region.'
     if errors:
         return Response(
@@ -140,11 +157,18 @@ def register_view(request):
                 is_active=False,
             )
             user.set_password(password)
+            # The region may have been disabled while the password was being hashed.
+            if not registration_regions().select_for_update().filter(pk=region.pk).exists():
+                return Response({
+                    "code": "validation_error", "message": "Select your region.",
+                    "errors": {"regionId": "Select your region."},
+                }, status=400)
             user.save()
             company = CustomerCompany.objects.create(
                 name=company_name,
+                region=region,
                 account_holder=user,
-                billing_address='',
+                billing_address="",
                 contact_name=full_name,
                 contact_email=email,
                 contact_phone=phone,
@@ -159,6 +183,8 @@ def register_view(request):
                 contact_phone=phone,
                 created_by=user,
             )
+            from web.staff_events import workflow_event
+            workflow_event(user, "customer.registered", company)
     except IntegrityError:
         pass
     return ok
@@ -184,5 +210,5 @@ def me_view(request):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def regions_view(request):
-    regions = Region.objects.filter(is_active=True).order_by('name')
-    return Response([{'id': r.id, 'name': r.name, 'code': r.code} for r in regions])
+    regions = registration_regions().order_by("name")
+    return Response([{"id": r.id, "name": r.name, "code": r.code} for r in regions])

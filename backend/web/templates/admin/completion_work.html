@@ -1,0 +1,32 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p><a href="{% url 'admin:web_jobcompletioncard_change' card.pk %}">Back to completion card</a> ·
+<a href="{% url 'admin:web_completionworkitem_add' %}?card={{ card.pk }}">Add work item</a></p>
+{% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+{% for item in rows %}
+<div class="module">
+<p><a href="{% url 'admin:web_completionworkitem_change' item.pk %}">Edit #{{ item.pk }}</a>
+ · {{ item.component }} · {{ item.work_performed }} · {{ item.quantity_used }}</p>
+{% if item.source_line_id and item.created_by_id == request.user.pk %}
+<form method="post">{% csrf_token %}
+<label><input type="checkbox" name="confirm_remove" value="{{ item.pk }}" required> Remove this imported work item from the draft only</label>
+<button name="remove" value="{{ item.pk }}">Remove</button></form>
+{% endif %}</div>
+{% empty %}<p>No work recorded yet.</p>{% endfor %}
+{% if choices %}
+<h2 id="import">Import quotation items</h2>
+<p>Choose work actually performed. Edit the suggested wording and enter actual quantities. Transport and miscellaneous charges are excluded.</p>
+<form method="post" novalidate>{% csrf_token %}
+{% for line, form, selected in choices %}
+<fieldset class="module aligned">
+<h2><label><input type="checkbox" name="include" value="{{ line.pk }}" {% if selected %}checked{% endif %}>
+#{{ line.pk }} · {{ line.get_category_display }} · {{ line.description }} · Planned {{ line.quantity }}</label></h2>
+{{ form.as_p }}
+</fieldset>
+{% endfor %}
+<p><label><input type="checkbox" name="separate_item"> Repeated findings represent separate activities.</label></p>
+<p><label><input type="checkbox" name="performed"> I verified the actual work and quantities selected above.</label></p>
+<input class="default" type="submit" value="Import selected work">
+</form>
+{% else %}<p>No remaining eligible quotation items.</p>{% endif %}
+{% endblock %}

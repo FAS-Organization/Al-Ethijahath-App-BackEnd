@@ -1,0 +1,92 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrahead %}
+    {{ block.super }}
+    {% if visit_warnings %}<script defer src="{% static 'web/assignment-visits.js' %}"></script>{% endif %}
+    <script defer src="{% static 'web/signature-pad.js' %}"></script>
+    {% if task == "visit-review" %}{{ form.media }}{% endif %}
+{% endblock %}
+{% block content %}
+<p>{{ record_label }}</p>
+{% if record_url %}<p><a href="{{ record_url }}">Back to record</a></p>{% endif %}
+{% if task == "rental-review" %}
+    <h2>Rental availability</h2>
+    <table>
+        <thead><tr><th>Equipment</th><th>Requested</th><th>Available now</th></tr></thead>
+        <tbody>
+            {% for line in rental_lines %}
+                <tr>
+                    <td>{{ line.name_snapshot }}</td><td>{{ line.quantity }}</td>
+                    <td>{% if line.item.region_id != object.region_id or not line.item.is_active %}
+                        <strong>Unavailable</strong>
+                    {% elif line.item.available < line.quantity %}
+                        <strong>{{ line.item.available }} — insufficient stock</strong>
+                    {% else %}{{ line.item.available }}{% endif %}</td>
+                </tr>
+            {% empty %}<tr><td colspan="3">No items in this order.</td></tr>{% endfor %}
+        </tbody>
+    </table>
+    <p>Confirming deducts the requested quantities. If any item is unavailable, the whole order stays pending. Declining leaves stock unchanged.</p>
+{% endif %}
+{% if tablet %}
+    <p>Job equipment {{ tablet.reference }} · Report version {{ tablet.version }}</p>
+    {% if tablet.pdf_url %}
+        <p><a href="{{ tablet.pdf_url }}">Review PDF {{ tablet.pdf_number }}</a></p>
+    {% else %}
+        <p>A PDF preview for this version is unavailable.</p>
+    {% endif %}
+    {% if tablet.technician_signed %}
+        <p>Technician signature recorded for this version.</p>
+    {% else %}
+        <p>Technician signature still required for this version.</p>
+    {% endif %}
+{% endif %}
+{% if evidence %}<ul>{% for url, label in evidence %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}</ul>{% endif %}
+{% if task == "inspection-revision" or task == "quotation-revision" %}
+    <p>Create a linked draft with a copy of this version’s details. You can edit the draft before submitting or issuing it.</p>
+{% elif task == "quotation-reply" %}
+    <h2>Before you verify</h2>
+    <ul>
+        <li>Confirm the reply clearly accepts the quotation number and version in the selected sent email.</li>
+        <li>Check the sender against the registered account email and confirm the purchasing contact or approver was copied.</li>
+        <li>Record the signer’s name and role, include the purchase order reference or no-PO statement, and attach the original reply.</li>
+    </ul>
+{% elif task == "report-return" %}
+    <h2>Before you verify</h2>
+    <ul>
+        <li>Compare the returned PDF with the original. Confirm the same report, equipment and version, with the full report content intact.</li>
+        <li>Check that the PDF is signed by the account holder or a current authorized signer, and that the original email came from that signer’s registered address.</li>
+        <li>Confirm the technician’s signature is already recorded for this exact version.</li>
+    </ul>
+{% endif %}
+{% if replacement_notice %}
+    <p role="status">{{ replacement_notice }}</p>
+{% else %}
+    <form method="post" enctype="multipart/form-data">
+        {% csrf_token %}
+        {% if task == "visit-review" %}
+            {{ form.non_field_errors }}
+            {% for field in form %}
+                <div data-visit-field="{{ field.name }}">
+                    {{ field.errors }}
+                    <p>{{ field.label_tag }} {{ field }}{% if field.help_text %}<span class="helptext">{{ field.help_text }}</span>{% endif %}</p>
+                </div>
+            {% endfor %}
+        {% else %}
+            {{ form.as_p }}
+        {% endif %}
+        {% for item in visit_warnings %}
+            <section data-visit-purpose="{{ item.purpose }}" data-current="{{ item.current }}" role="status">
+                <ul class="messagelist"><li class="warning">
+                    <strong>Existing {{ item.visit.get_purpose_display }} appointment #{{ item.visit.pk }}</strong>
+                    <br>{{ item.window }}
+                    <br>Reassigning the work leaves this booking unchanged.
+                    Please update the appointment after the replacement technician accepts the assignment.
+                    <br><a href="{% url 'admin:web_serviceappointment_change' item.visit.pk %}" target="_blank" rel="noopener">Update appointment</a>
+                </li></ul>
+            </section>
+        {% endfor %}
+        <div class="submit-row"><input type="submit" class="default" value="{{ title }}"></div>
+    </form>
+{% endif %}
+{% endblock %}
