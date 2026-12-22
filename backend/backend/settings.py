@@ -6,6 +6,9 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
 
+# Opt in independently in each deployment. Restart web and worker processes.
+PDF_BRANDED_LAYOUT = os.getenv("PDF_BRANDED_LAYOUT", "False").strip().lower() in ("true", "1", "yes")
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 

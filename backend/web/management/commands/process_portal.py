@@ -273,7 +273,11 @@ def publish_month(contract, c, tz, start, end):
         with generating(contract, c.region_id, f"AMC summary {start:%Y-%m}"):
             snapshot.file.save(
                 "monthly-summary.pdf",
-                ContentFile(render_pdf("AMC monthly summary", [c.name, snapshot.summary], table)),
+                ContentFile(render_pdf(
+                    "AMC monthly summary", [c.name, snapshot.summary], table, kind="amc",
+                    context={"customer": c.name, "number": contract.contract_number,
+                             "period": start.strftime("%B %Y"), "summary": snapshot.summary},
+                )),
                 save=False,
             )
             snapshot.published_at = timezone.now()

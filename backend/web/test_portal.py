@@ -4322,10 +4322,10 @@ class PortalTests(APITestCase):
                                          start_date=end.replace(day=1), end_date=end)
         render = worker.render_pdf
 
-        def fail_one(title, paragraphs, table):
+        def fail_one(title, paragraphs, table, **kwargs):
             if "PLAN-A" in paragraphs[-1]:
                 raise OSError("simulated failure")
-            return render(title, paragraphs, table)
+            return render(title, paragraphs, table, **kwargs)
 
         with patch.object(worker, "render_pdf", side_effect=fail_one), self.assertLogs(worker.logger, "ERROR"):
             with self.assertRaisesMessage(CommandError, "summary=1"):
