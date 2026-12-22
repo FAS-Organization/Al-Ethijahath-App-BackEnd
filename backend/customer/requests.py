@@ -12,7 +12,30 @@ from web.models import Equipment, JobEquipment, ServiceAccess, ServiceJob
 from .sharing import audit
 
 
+def active_requests(company, equipment, restricted):
+    from web.work_lifecycle import TERMINAL_JOBS, TERMINAL_MACHINES
+
+    rows = JobEquipment.objects.filter(
+        equipment_id__in=equipment, job__company=company, job__job_type="service",
+        completed_at=None, job__is_historical_import=False,
+    ).exclude(job__status__in=TERMINAL_JOBS).exclude(
+        status__in=TERMINAL_MACHINES
+    ).select_related("job").order_by("pk")
+    result = []
+    for row in rows:
+        item = {"equipment": row.equipment_id, "id": row.pk}
+        if not restricted:
+            item.update(reference=row.reference, status=row.get_status_display(),
+                        issue=row.reported_issue or row.job.description,
+                        created=row.job.created_at)
+        result.append(item)
+    return result
+
+
 class ServiceRequest(serializers.Serializer):
+    reviewed_requests = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), default=list
+    )
     site_id = serializers.IntegerField(min_value=1)
     equipment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), default=list)
     description = serializers.CharField(min_length=10, max_length=1000)
@@ -57,6 +80,7 @@ def service_requests(request):
         equipment = equipment.select_related("equipment_type").order_by("equipment_type__name", "pk")
         return Response(
             {
+                "active_requests": active_requests(company, equipment, bool(grant)),
                 "sites": [
                     {"id": s.pk, "name": s.name, "region": {"name": s.region.name}}
                     for s in sites.select_related("region").order_by("name")
@@ -79,6 +103,7 @@ def service_requests(request):
         payload["equipment_ids"] = request.data.getlist("equipment_ids") or request.data.getlist(
             "equipment_ids[]"
         )
+        payload["reviewed_requests"] = request.data.getlist("reviewed_requests")
         form = ServiceRequest(data=payload)
     form.is_valid(raise_exception=True)
     v = form.validated_data
@@ -91,6 +116,13 @@ def service_requests(request):
     date = v.get("preferred_date")
     if date and date < timezone.localdate(timezone=ZoneInfo(site.region.timezone)):
         raise ValidationError({"preferred_date": "Choose today or a later date."})
+    # Recheck after locking the selected equipment, including concurrent requests.
+    active = active_requests(company, ids, bool(grant))
+    if {item["id"] for item in active} - set(v["reviewed_requests"]):
+        return Response({
+            "message": "Review the active requests before reporting a different issue.",
+            "errors": {"active_requests": active},
+        }, status=409)
     job = ServiceJob.objects.create(
         company=company,
         site=site,

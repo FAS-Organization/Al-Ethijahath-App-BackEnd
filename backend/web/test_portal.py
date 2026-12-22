@@ -1438,6 +1438,7 @@ class PortalTests(APITestCase):
         self.remote.save()
         self.remote.user.groups.set([Group.objects.get(name="Admin")])
         self.post(C + "service-requests/", {"site_id": self.site.pk, "equipment_ids": [self.e.pk],
+                                           "reviewed_requests": [self.assignment.job_equipment_id],
                                            "description": "Repair my forklift"}, 201)
         self.staff_recipients("service_requested", self.manager, self.remote)
         m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=2)
@@ -1726,6 +1727,7 @@ class PortalTests(APITestCase):
             profile.save()
         self.remote.user.groups.set([Group.objects.get(name="Admin")])
         self.post(C + "service-requests/", {"site_id": self.site.pk, "equipment_ids": [self.e.pk],
+                                           "reviewed_requests": [self.assignment.job_equipment_id],
                                            "description": "QA global service request"}, 201)
         self.staff_recipients("service_requested", self.manager, self.peer, self.remote)
         self.browser.force_login(self.peer.user)

@@ -648,7 +648,10 @@ class InspectionAdmin(ReportAdmin):
         super().delete_model(request, obj)
 
 
-class CompletionAdmin(ReportAdmin):
+from .draft_items import CompletionTools, WorkForm, checked_form
+
+
+class CompletionAdmin(CompletionTools, ReportAdmin):
     kind = "completion"
 
 
@@ -921,6 +924,8 @@ class ChildOfDraftAdmin(ScopedAdmin):
 
     def get_form(self, request, obj=None, change=False, **kwargs):
         base = super().get_form(request, obj, change=change, **kwargs)
+        if self.model in (m.CompletionWorkItem, m.QuotationLine):
+            base = checked_form(base, request)
         if obj is not None or self.model not in self.auto_order_relations:
             return base
         parent_name = self.parents[self.model]
@@ -1048,7 +1053,16 @@ class CommercialDocumentFilter(admin.RelatedOnlyFieldListFilter):
         return [(row.pk, staff_label(row)) for row in rows.select_related(*joins).order_by("pk")]
 
 
+class WorkItemAdmin(ChildOfDraftAdmin):
+    form = WorkForm
+
+
+class QuotationEntryForm(CommercialLineForm):
+    separate_item = forms.BooleanField(required=False, label="I confirm this is a separate charge")
+
+
 class QuotationLineAdmin(CommercialLineAdmin):
+    form = QuotationEntryForm
     list_filter = (("quotation", CommercialDocumentFilter),)
     ordering = ("quotation_id", "display_order", "pk")
 
@@ -1763,6 +1777,7 @@ ADMIN_CLASSES = {
     m.AMCMonthlySummary: ReadOnlyAdmin,
     m.ReminderOccurrence: ReadOnlyAdmin,
     **{model: ChildOfDraftAdmin for model in ChildOfDraftAdmin.parents},
+    m.CompletionWorkItem: WorkItemAdmin,
     m.InspectionFinding: InspectionFindingAdmin,
     m.InvoiceLine: InvoiceLineAdmin,
     m.QuotationLine: QuotationLineAdmin,

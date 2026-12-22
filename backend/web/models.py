@@ -871,6 +871,16 @@ class JobCompletionCard(VersionedServiceDocument):
 
 
 class CompletionWorkItem(Record):
+    source_line = models.ForeignKey(
+        "QuotationLine", null=True, blank=True, editable=False, on_delete=models.PROTECT,
+        related_name="completion_items",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["card", "source_line"], name="unique_completion_source")
+        ]
+
     card = models.ForeignKey(
         JobCompletionCard, on_delete=models.PROTECT, related_name="work_items"
     )
@@ -886,6 +896,12 @@ class CompletionWorkItem(Record):
     remarks = models.TextField(blank=True)
 
     def clean(self):
+        if self.card_id and self.source_line_id:
+            line = self.source_line
+            if (line.quotation.status != "approved"
+                    or line.quotation.job_equipment_id != self.card.job_equipment_id
+                    or line.finding_id != self.finding_id):
+                raise ValidationError("Use the approved line and its original finding for this card.")
         if self.card_id and self.finding_id:
             require_match(
                 self.card.job_equipment_id,
