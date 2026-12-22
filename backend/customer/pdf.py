@@ -3,6 +3,7 @@ from decimal import Decimal
 from io import BytesIO
 from xml.sax.saxutils import escape
 
+from django.conf import settings
 from django.http import HttpResponse
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -16,7 +17,14 @@ from .permissions import IsCustomer
 from .records import invoices_for
 
 
-def render_pdf(title, paragraphs, rows, signatures=()):
+def render_pdf(title, paragraphs, rows, signatures=(), *, kind=None, context=None):
+    if settings.PDF_BRANDED_LAYOUT and kind:
+        from .pdf_templates.renderer import render
+        return render(kind, context, rows, signatures)
+    return render_legacy_pdf(title, paragraphs, rows, signatures)
+
+
+def render_legacy_pdf(title, paragraphs, rows, signatures=()):
     import os
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
@@ -109,6 +117,7 @@ def statement(request):
             "Statement of account",
             [c.name] + [f"Outstanding: {currency} {n:.2f}" for currency, n in sorted(totals.items())],
             rows,
+            kind="statement", context={"customer": c.name, "balances": dict(totals)},
         )
     response = HttpResponse(data, content_type="application/pdf")
     response["Content-Disposition"] = 'attachment; filename="statement-of-account.pdf"'

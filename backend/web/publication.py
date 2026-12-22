@@ -1,4 +1,5 @@
 import hashlib
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -171,7 +172,15 @@ def publish(actor, kind, pk):
             if hashlib.sha256(data).hexdigest() != evidence.signed_pdf_sha256:
                 raise ValidationError("Returned signed PDF differs from the verified evidence.")
         else:
-            data = render_pdf(title, paragraphs, rows, signatures)
+            context = None
+            if settings.PDF_BRANDED_LAYOUT:
+                from customer.pdf_templates.context import publication_data
+                context = publication_data(
+                    kind, source, job, machine, number, template,
+                    str(bill.get("name") or job.company.name),
+                    job.site_address_snapshot or job.site.address,
+                )
+            data = render_pdf(title, paragraphs, rows, signatures, kind=kind, context=context)
     now = timezone.now()
     result = GeneratedDocument(
         **{field: source},
