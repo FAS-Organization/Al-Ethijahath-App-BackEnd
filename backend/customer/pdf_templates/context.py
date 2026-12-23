@@ -1,4 +1,4 @@
-"""Only pass customer-facing values to the renderer. No model objects or queries."""
+"""Project customer-facing values without passing model objects to the renderer."""
 from zoneinfo import ZoneInfo
 
 
@@ -16,9 +16,22 @@ def publication_data(kind, source, job, machine, number, template, customer, add
             data["date"] = stamp.astimezone(zone)
     if machine:
         snapshot = machine.equipment_snapshot or {}
-        data["equipment"] = " · ".join(str(snapshot[k]) for k in (
-            "equipment_type", "brand", "model_name", "customer_asset_number"
-        ) if snapshot.get(k))
+        parts = []
+        for key in (
+            "equipment_type", "brand", "model_name", "customer_asset_number",
+            "serial_number",
+        ):
+            # Match the portal's snapshot precedence. Admin-created jobs can
+            # have no snapshot; older snapshots can also omit individual keys.
+            if key in snapshot:
+                value = snapshot[key]
+            elif key == "equipment_type":
+                value = machine.equipment.equipment_type.name
+            else:
+                value = getattr(machine.equipment, key)
+            if value:
+                parts.append(f"S/N: {value}" if key == "serial_number" else str(value))
+        data["equipment"] = " · ".join(parts)
     if kind in ("quotation", "invoice"):
         data.update(currency=source.currency, subtotal=source.subtotal, discount=source.discount,
                     tax=source.tax_amount, total=source.total)

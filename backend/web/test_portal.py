@@ -961,6 +961,34 @@ class PortalTests(APITestCase):
         self.assertNotContains(page, pdf_url)
         self.assertEqual(browser.get(pdf_url).status_code, 403)
 
+    @override_settings(PDF_BRANDED_LAYOUT=True)
+    def test_branded_pdf_uses_linked_equipment_for_admin_created_job(self):
+        from web.publication import publish, render_pdf
+
+        self.e.brand = "Toyota"
+        self.e.model_name = "8FD25"
+        self.e.customer_asset_number = "FL-001"
+        self.e.serial_number = "SER-123"
+        self.e.save()
+        report = self.report()
+        machine = report.job_equipment
+        self.assertEqual(machine.equipment_snapshot, {})
+        with patch("web.publication.render_pdf", wraps=render_pdf) as renderer:
+            pdf = publish(self.staff, "inspection", report.pk)
+        self.assertEqual(
+            renderer.call_args.kwargs["context"]["equipment"],
+            "Crane · Toyota · 8FD25 · FL-001 · S/N: SER-123",
+        )
+        with pdf.file.open("rb") as fp:
+            self.assertTrue(fp.read().startswith(b"%PDF-"))
+        machine.refresh_from_db()
+        self.assertEqual(machine.equipment_snapshot, {})
+        self.e.brand = "Changed later"
+        self.e.save(update_fields=["brand"])
+        with patch("web.publication.render_pdf", wraps=render_pdf) as renderer:
+            self.assertEqual(publish(self.staff, "inspection", report.pk).pk, pdf.pk)
+            renderer.assert_not_called()
+
     def test_admin_operation_renders_field_and_general_errors(self):
         invoice = self.invoice()
         browser = Client()
