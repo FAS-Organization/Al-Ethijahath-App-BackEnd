@@ -1232,12 +1232,22 @@ class Invoice(Record):
                 "currency",
                 "Currency must match region.",
             )
+        if self.pk and self.lines.filter(quotation_line__isnull=False).exists():
+            original = Invoice.objects.get(pk=self.pk)
+            if any(getattr(self, name) != getattr(original, name)
+                   for name in ("job_id", "company_id", "region_id", "currency")):
+                raise ValidationError("Remove linked quotation lines before changing the invoice job or customer.")
 
     def save(self, *args, **kwargs):
         if self._state.adding:
             return super().save(*args, **kwargs)
         with transaction.atomic():
             original = Invoice.objects.select_for_update().get(pk=self.pk)
+            if any(getattr(self, name) != getattr(original, name)
+                   for name in ("job_id", "company_id", "region_id", "currency")) and original.lines.filter(
+                       quotation_line__isnull=False,
+                   ).exists():
+                raise ValidationError("Remove linked quotation lines before changing the invoice job or customer.")
             if original.status != self.Status.DRAFT:
                 fixed = (
                     "company_id",
@@ -1397,21 +1407,47 @@ class InvoiceLine(Record):
                 "job_equipment",
                 "Machine must belong to invoice job.",
             )
-        if self.quotation_line_id:
-            quote = self.quotation_line.quotation
-            if (
-                not self.job_equipment_id
-                or quote.job_equipment_id != self.job_equipment_id
-            ):
-                raise ValidationError(
-                    {
-                        "quotation_line": "Quotation line must belong to the invoiced machine."
-                    }
-                )
-            if quote.status != "approved":
-                raise ValidationError(
-                    {"quotation_line": "Invoice source quotation must be approved."}
-                )
+        if self.quotation_line_id and self.invoice_id:
+            from .invoice_sources import validate_source
+            validate_source(self)
+
+    def save(self, *args, **kwargs):
+        # A quoted source is an indivisible reservation. Validate again under
+        # row locks, not just in the form (different invoices can race).
+        from .invoice_sources import SOURCE_FIELDS, lock_sources
+        with transaction.atomic():
+            original = InvoiceLine.objects.filter(pk=self.pk).first() if self.pk else None
+            if not self.quotation_line_id and original is None:
+                return super().save(*args, **kwargs)
+            parent_ids = {self.invoice_id}
+            if original:
+                parent_ids.add(original.invoice_id)
+            parents = list(Invoice.objects.select_for_update().filter(
+                pk__in=parent_ids,
+            ).order_by("pk"))
+            if len(parents) != len(parent_ids):
+                raise ValidationError("The invoice no longer exists.")
+            if original:
+                current = InvoiceLine.objects.get(pk=self.pk)
+                if current.invoice_id != original.invoice_id:
+                    raise ValidationError("The invoice line changed. Reload before saving.")
+                if current.quotation_line_id and (
+                    self.invoice_id != current.invoice_id
+                    or self.quotation_line_id != current.quotation_line_id
+                    or any(getattr(self, field) != getattr(current, field) for field in SOURCE_FIELDS)
+                ):
+                    raise ValidationError("Preserve the approved source. Remove and re-import the draft line to change it.")
+            if not self.quotation_line_id:
+                return super().save(*args, **kwargs)
+            if any(row.status != "draft" for row in parents):
+                raise ValidationError("Only draft invoices accept linked line changes.")
+            self.invoice = next(row for row in parents if row.pk == self.invoice_id)
+            sources = lock_sources([self.quotation_line_id])
+            if not sources:
+                raise ValidationError("The quotation line is no longer available.")
+            self.quotation_line = sources[0]
+            self.full_clean()
+            return super().save(*args, **kwargs)
 
 
 class Payment(Record):

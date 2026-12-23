@@ -17,7 +17,7 @@ from django.views.decorators.http import require_GET
 
 from customer import decisions, ledger, rentals, schedule
 from . import models as m
-from . import dispatch, operations, publication, revisions
+from . import dispatch, operations, publication, revisions, invoice_sources as sources
 from .admin_fields import UTCDateTimeField
 from .admin_labels import ADMIN_LABELS, staff_label
 from .appointment_schedule import ACTIVE_APPOINTMENT_STATUSES
@@ -61,6 +61,22 @@ class IssueDocument(forms.Form):
 
 class IssueQuote(IssueDocument):
     expires_at = UTCDateTimeField(label="Quotation expiry")
+
+
+class ImportQuotationLines(forms.Form):
+    lines = forms.ModelMultipleChoiceField(
+        queryset=m.QuotationLine.objects.none(), widget=forms.CheckboxSelectMultiple,
+        label="Available approved quotation lines",
+        help_text="Select full lines from one or more quotations for this job. Already reserved or invoiced lines are excluded.",
+    )
+
+
+class RemoveQuotationLines(forms.Form):
+    lines = forms.ModelMultipleChoiceField(
+        queryset=m.InvoiceLine.objects.none(), widget=forms.CheckboxSelectMultiple,
+        label="Imported quotation lines",
+        help_text="Remove selected draft lines only. Their original approved quotation lines become available again.",
+    )
 
 
 class AddPendingCharges(forms.Form):
@@ -266,6 +282,14 @@ TASKS = {
         operations.issue,
         {"kind": "invoice"},
     ),
+    "invoice-import-quotation": (
+        m.Invoice, "change_invoice", "Import approved quotation lines",
+        ImportQuotationLines, operations.import_quotation_lines, {},
+    ),
+    "invoice-remove-quotation": (
+        m.Invoice, "change_invoice", "Remove imported quotation lines",
+        RemoveQuotationLines, operations.remove_draft_invoice_content, {"quotation": True},
+    ),
     "invoice-add-charges": (
         m.Invoice, "change_invoice", "Add from pending charge",
         AddPendingCharges, operations.add_pending_charges, {},
@@ -378,6 +402,12 @@ def task_available(user, task, obj):
                 and obj.technician.user_id == user.pk)
     if task in ("invoice-issue", "quotation-issue"):
         return obj.status == "draft"
+    if task == "invoice-import-quotation":
+        return (obj.status == "draft" and user.has_perm("web.add_invoiceline")
+                and sources.can_read_sources(user))
+    if task == "invoice-remove-quotation":
+        return (obj.status == "draft" and user.has_perm("web.delete_invoiceline")
+                and obj.lines.filter(quotation_line__isnull=False).exists())
     if task == "invoice-add-charges":
         return obj.status == "draft" and user.has_perms((
             "web.add_invoiceline", "web.change_pendingservicecharge",
@@ -445,6 +475,38 @@ def set_record_choices(form, obj, user):
             f"{row.transaction_reference or 'Payment #' + str(row.pk)} · "
             f"{obj.currency} {row.amount:.2f} · {timezone.localdate(row.paid_at):%d %b %Y}"
         )
+    elif isinstance(form, ImportQuotationLines):
+        field = form.fields["lines"]
+        field.queryset = sources.available_sources(obj)
+        field.label_from_instance = sources.source_label
+    elif isinstance(form, RemoveQuotationLines):
+        field = form.fields["lines"]
+        field.queryset = obj.lines.filter(quotation_line__isnull=False).select_related(
+            *ADMIN_LABELS[m.InvoiceLine][0],
+        )
+        if not user.has_perm("web.change_pendingservicecharge"):
+            field.queryset = field.queryset.filter(pendingservicecharge__isnull=True)
+        field.label_from_instance = staff_label
+    elif isinstance(form, IssueDocument) and isinstance(obj, m.Invoice):
+        lines = list(obj.lines.select_related("quotation_line__quotation"))
+        if any(line.quotation_line_id for line in lines):
+            form.fields["discount"].label = "Additional discount (non-quotation lines only)"
+            form.fields["tax_amount"].label = "Additional tax (non-quotation lines only)"
+            form.fields["discount"].help_text = form.fields["tax_amount"].help_text = (
+                "Approved quotation discount and tax are calculated automatically."
+            )
+            if not any(not line.quotation_line_id for line in lines):
+                form.fields["discount"].disabled = form.fields["tax_amount"].disabled = True
+            try:
+                discount, tax, manual = sources.source_amounts(lines)
+                subtotal = sum((line.line_total for line in lines), Decimal("0"))
+                form.source_summary = (
+                    f"Subtotal {obj.currency} {subtotal:,.2f} · Approved discount {discount:,.2f} · "
+                    f"Approved tax {tax:,.2f} · Total before additional adjustments "
+                    f"{subtotal - discount + tax:,.2f} · Non-quotation subtotal {manual:,.2f}"
+                )
+            except ValidationError as exc:
+                form.source_summary = " ".join(exc.messages)
     elif isinstance(form, AddPendingCharges):
         field = form.fields["charges"]
         field.label_from_instance = staff_label
@@ -613,7 +675,7 @@ def workflow(request, task, pk):
 
     obj = get_object_or_404(queryset, pk=pk)
     revising = task in ("inspection-revision", "quotation-revision")
-    if revising or task in ("inspection-finalize", "invoice-add-charges", "invoice-remove-charges", "invoice-discard"):
+    if revising or task in ("inspection-finalize", "invoice-import-quotation", "invoice-remove-quotation", "invoice-add-charges", "invoice-remove-charges", "invoice-discard"):
         if not task_available(request.user, task, obj):
             raise PermissionDenied()
     record_url = None
@@ -738,7 +800,7 @@ def workflow(request, task, pk):
             if pdf_url:
                 message = format_html('{} <a href="{}">Download PDF</a>', message, pdf_url)
             messages.success(request, message)
-            if task in ("inspection-finalize", "invoice-add-charges", "invoice-remove-charges") and record_url:
+            if task in ("inspection-finalize", "invoice-import-quotation", "invoice-remove-quotation", "invoice-add-charges", "invoice-remove-charges") and record_url:
                 return redirect(record_url)
             return redirect(reverse("admin:web_" + model._meta.model_name + "_changelist"))
         attach_operation_errors(form, response.data)

@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError as InvalidLine
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Max, Q
 from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -17,6 +17,7 @@ from customer.sharing import audit, value
 from . import models as m
 from web.failure_alerts import report_failures
 from .inspection_state import is_finalized_internal
+from . import invoice_sources as sources
 from .publication import publish
 
 
@@ -86,7 +87,44 @@ def add_pending_charges(request, pk):
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
 @transaction.atomic
-def remove_draft_invoice_content(request, pk, *, discard=False):
+def import_quotation_lines(request, pk):
+    invoice = get_object_or_404(m.Invoice.objects.select_for_update(), pk=pk)
+    for permission in ("change_invoice", "add_invoiceline"):
+        staff_region(request.user, "web." + permission, invoice.region_id)
+    if not sources.can_read_sources(request.user):
+        from rest_framework.exceptions import PermissionDenied
+        raise PermissionDenied()
+    if invoice.status != "draft":
+        raise serializers.ValidationError("Import quotation lines into a draft invoice.")
+    ids = selected_ids(request.data, "lines")
+    # Narrow by job before taking locks; recheck availability AFTER locking.
+    candidate_ids = m.QuotationLine.objects.filter(
+        pk__in=ids, quotation__job_equipment__job_id=invoice.job_id,
+    ).values_list("pk", flat=True)
+    sources.lock_sources(candidate_ids)
+    chosen = list(sources.available_sources(invoice).filter(pk__in=ids))
+    if ids != {line.pk for line in chosen}:
+        raise serializers.ValidationError({"lines": "Select only available approved quotation lines for this invoice."})
+    try:
+        for quote in {line.quotation_id: line.quotation for line in chosen}.values():
+            sources.allocate_quote(quote)
+        position = invoice.lines.aggregate(last=Max("display_order"))["last"] or 0
+        for offset, source in enumerate(chosen, start=1):
+            checked(m.InvoiceLine(
+                invoice=invoice, quotation_line=source,
+                display_order=position + offset, created_by=request.user,
+                **sources.source_values(source),
+            ))
+    except InvalidLine as exc:
+        raise serializers.ValidationError(exc.messages) from exc
+    audit(request.user, "invoice.quotation_lines_imported", invoice, lines=sorted(ids))
+    return Response({"id": invoice.pk}, status=201)
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+@transaction.atomic
+def remove_draft_invoice_content(request, pk, *, discard=False, quotation=False):
     invoice = get_object_or_404(m.Invoice.objects.select_for_update(), pk=pk)
     permission = "delete_invoice" if discard else "change_invoice"
     staff_region(request.user, "web." + permission, invoice.region_id)
@@ -98,7 +136,9 @@ def remove_draft_invoice_content(request, pk, *, discard=False):
     lines = invoice.lines.select_for_update(of=("self",))
     if not discard:
         ids = selected_ids(request.data, "lines")
-        lines = lines.filter(pk__in=ids, pendingservicecharge__isnull=False)
+        lines = lines.filter(pk__in=ids, **(
+            {"quotation_line__isnull": False} if quotation else {"pendingservicecharge__isnull": False}
+        ))
     line_ids = list(lines.order_by("pk").values_list("pk", flat=True))
     if not discard and ids != set(line_ids):
         raise serializers.ValidationError({"lines": "Select linked lines from this draft invoice."})
@@ -111,7 +151,9 @@ def remove_draft_invoice_content(request, pk, *, discard=False):
     try:
         invoice.lines.filter(pk__in=line_ids).delete()
         audit(
-            request.user, "invoice.draft_discarded" if discard else "invoice.pending_charge_lines_removed",
+            request.user, ("invoice.draft_discarded" if discard else
+                           "invoice.quotation_lines_removed" if quotation else
+                           "invoice.pending_charge_lines_removed"),
             invoice, lines=line_ids,
         )
         if discard:
@@ -137,6 +179,8 @@ def issue(request, kind, pk):
     lines = list(record.lines.select_for_update().order_by("pk"))
     if not lines:
         raise serializers.ValidationError("Add at least one line before issuing.")
+    if kind == "invoice":
+        sources.lock_sources({line.quotation_line_id for line in lines if line.quotation_line_id})
     for line in lines:
         try:
             line.full_clean()
@@ -162,6 +206,22 @@ def issue(request, kind, pk):
                 field,
             )
             setattr(record, field, amount)
+    if kind == "invoice" and any(line.quotation_line_id for line in lines):
+        try:
+            quote_discount, quote_tax, manual_subtotal = sources.source_amounts(lines)
+        except InvalidLine as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+        # On a mixed invoice these optional inputs apply ONLY to non-quoted
+        # charges. Never let an override remove approved discount or tax.
+        extra_discount = record.discount if "discount" in request.data else Decimal("0")
+        extra_tax = record.tax_amount if "tax_amount" in request.data else Decimal("0")
+        has_manual = any(not line.quotation_line_id for line in lines)
+        if extra_discount > manual_subtotal:
+            raise serializers.ValidationError({"discount": "Additional discount cannot exceed the non-quotation subtotal."})
+        if not has_manual and (extra_discount or extra_tax):
+            raise serializers.ValidationError("Discount and tax on imported quotation lines are fixed. No additional adjustment is allowed without non-quotation lines.")
+        record.discount = quote_discount + extra_discount
+        record.tax_amount = quote_tax + extra_tax
     record.total = record.subtotal - record.discount + record.tax_amount
     record.billing_snapshot = {
         "name": company.name,

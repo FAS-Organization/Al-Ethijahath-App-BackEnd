@@ -59,6 +59,11 @@
         <li>Confirm the technician’s signature is already recorded for this exact version.</li>
     </ul>
 {% endif %}
+{% if task == "invoice-import-quotation" %}
+    <p>Only current approved quotation lines belonging to this job can be imported. Prices and full quantities are copied unchanged. Select the machines or lines you are ready to invoice.</p>
+    {% if not form.fields.lines.queryset.exists %}<p>No eligible quotation lines remain.</p>{% endif %}
+{% endif %}
+{% if form.source_summary %}<p>{{ form.source_summary }}</p>{% endif %}
 {% if replacement_notice %}
     <p role="status">{{ replacement_notice }}</p>
 {% else %}

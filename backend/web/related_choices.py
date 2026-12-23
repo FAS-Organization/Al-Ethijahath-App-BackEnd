@@ -47,7 +47,7 @@ DEPENDENCIES = {
         "region": ("job",),
         "currency": ("job",),
     },
-    m.InvoiceLine: {"job_equipment": ("invoice",), "quotation_line": ("job_equipment",)},
+    m.InvoiceLine: {"job_equipment": ("invoice",), "quotation_line": ("job_equipment", "invoice")},
     m.PendingServiceCharge: {"invoice_line": ("job_equipment", "amount")},
     m.EmailApprovalSubmission: {
         "signing_user": ("source_document",), "customer_approver": ("source_document",)
@@ -134,7 +134,15 @@ def eligible(model, child, rows, parents, instance):
     if child == "job_equipment":
         return rows.filter(job_id=first.job_id)
     if child == "quotation_line":
-        return rows.filter(quotation__job_equipment=first, quotation__status="approved")
+        from .invoice_sources import unbilled_sources
+        invoice = parents[1]
+        if first.job_id != invoice.job_id:
+            return rows.none()
+        return unbilled_sources(
+            rows.filter(quotation__job_equipment=first, quotation__region_id=invoice.region_id,
+                        quotation__currency=invoice.currency),
+            current_line_id=instance.pk,
+        )
     if child == "invoice_line":
         try:
             amount = Decimal(str(parents[1]))

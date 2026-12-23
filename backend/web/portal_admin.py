@@ -16,6 +16,7 @@ from django.utils.html import format_html, format_html_join
 
 from . import models as m, visit_attendance
 from . import work_lifecycle as lifecycle
+from . import invoice_sources as sources
 from .appointment_schedule import (
     ACTIVE_APPOINTMENT_STATUSES,
     OPEN_RESCHEDULE_STATUSES,
@@ -795,11 +796,22 @@ class InvoiceOverdueFilter(admin.SimpleListFilter):
         return queryset
 
 
+class InvoiceHeaderForm(forms.ModelForm):
+    def clean(self):
+        cleaned = super().clean()
+        if self.instance.pk:
+            m.Invoice.objects.select_for_update().get(pk=self.instance.pk)
+        return cleaned
+
+
 class InvoiceAdmin(CommercialAdmin):
+    form = InvoiceHeaderForm
     search_fields = ("number", "company__name", "job__id__exact")
     list_filter = ("status", InvoicePaymentStatusFilter, InvoiceOverdueFilter)
 
     tasks = (
+        ("invoice-import-quotation", "Import approved quotation lines"),
+        ("invoice-remove-quotation", "Remove imported quotation lines"),
         ("invoice-add-charges", "Add from pending charge"),
         ("invoice-remove-charges", "Remove pending charge lines"),
         ("invoice-discard", "Discard draft invoice"),
@@ -809,6 +821,48 @@ class InvoiceAdmin(CommercialAdmin):
         ("invoice-credit", "Issue credit note"),
         ("invoice-void", "Void invoice"),
     )
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj and obj.status == "draft" and (
+            request.user.has_perm("web.view_invoiceline") or request.user.has_perm("web.change_invoiceline")
+        ):
+            return (*fields, "draft_review")
+        return fields
+
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if obj and obj.status == "draft" and "draft_review" in fields:
+            # Stored amounts are finalised only when issuing. Show the live
+            # draft review, rather than misleading zero-valued header amounts.
+            return [field for field in fields if field not in ("subtotal", "discount", "tax_amount", "total")]
+        return fields
+
+    @admin.display(description="Draft invoice review")
+    def draft_review(self, obj):
+        lines = list(obj.lines.select_related("quotation_line__quotation", "job_equipment"))
+        if not lines:
+            return "No invoice lines added yet."
+        details = format_html_join(
+            "", '<li><a href="{}">{}</a> · {} · {} · {} × {} = {}</li>',
+            ((reverse("admin:web_invoiceline_change", args=[line.pk]), line.description,
+              line.job_equipment.reference if line.job_equipment_id else "Job-level charge",
+              line.quotation_line.quotation if line.quotation_line_id else "Manual / pending charge",
+              line.quantity, format_money(line.unit_price), format_money(line.line_total))
+             for line in lines),
+        )
+        try:
+            discount, tax, manual = sources.source_amounts(lines)
+        except ValidationError as exc:
+            return format_html("<ul>{}</ul><p>{}</p>", details, " ".join(exc.messages))
+        subtotal = sum((line.line_total for line in lines), Decimal("0"))
+        return format_html(
+            "<ul>{}</ul><p>Subtotal: {} {} · Approved discount: {} · Approved tax: {}"
+            " · Draft total: {}<br>Non-quotation subtotal: {}. Any additional"
+            " discount/tax for non-quotation lines is entered at issue.</p>",
+            details, obj.currency, format_money(subtotal), format_money(discount),
+            format_money(tax), format_money(subtotal - discount + tax), format_money(manual),
+        )
 
     def get_queryset(self, request):
         rows = super().get_queryset(request)
@@ -1067,18 +1121,86 @@ class QuotationLineAdmin(CommercialLineAdmin):
     ordering = ("quotation_id", "display_order", "pk")
 
 
+class InvoiceSourceSelect(forms.Select):
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(name, value, label, selected, index, subindex=subindex, attrs=attrs)
+        if value:
+            for key, val in sources.source_values(value.instance).items():
+                if key != "job_equipment_id":
+                    option["attrs"]["data-source-" + key.replace("_", "-")] = str(val)
+        return option
+
+
+class InvoiceEntryForm(CommercialLineForm):
+    class Media:
+        js = ("web/invoice-source.js",)
+
+    def clean(self):
+        cleaned = super().clean()
+        parent = cleaned.get("invoice") if "invoice" in self.fields else (
+            self.instance.invoice if self.instance.invoice_id else None
+        )
+        if parent is None:
+            return cleaned
+        original = m.InvoiceLine.objects.filter(pk=self.instance.pk).first() if self.instance.pk else None
+        ids = {parent.pk}
+        if original:
+            ids.add(original.invoice_id)
+        # Admin POST forms are in a transaction. Acquire the same locks before
+        # model validation so concurrent duplicate attempts give form errors.
+        parents = list(m.Invoice.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+        if len(parents) != len(ids) or any(row.status != "draft" for row in parents):
+            raise ValidationError("Only draft invoices accept line changes.")
+        if original and m.InvoiceLine.objects.filter(pk=original.pk).exclude(
+            invoice_id=original.invoice_id,
+        ).exists():
+            raise ValidationError("The invoice line changed. Reload before saving.")
+        selected = cleaned.get("quotation_line")
+        if selected:
+            sources.lock_sources([selected.pk])
+            sources.allocate_quote(selected.quotation)
+        elif original and original.quotation_line_id:
+            sources.lock_sources([original.quotation_line_id])
+        return cleaned
+
+
 class InvoiceLineAdmin(CommercialLineAdmin):
+    form = InvoiceEntryForm
     list_filter = (("invoice", CommercialDocumentFilter),)
     ordering = ("invoice_id", "display_order", "pk")
 
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "quotation_line":
+            rows = m.QuotationLine.objects.select_related("quotation__job_equipment__equipment")
+            kwargs["queryset"] = rows if sources.can_read_sources(request.user) else rows.none()
+            kwargs["widget"] = InvoiceSourceSelect
+        field = super().formfield_for_foreignkey(db_field, request, **kwargs)
+        if db_field.name == "quotation_line":
+            field.label_from_instance = sources.source_label
+            field.help_text = "Optional. Select an available approved line to copy its full quantity and price. Leave blank for manual charges."
+        return field
+
     def get_readonly_fields(self, request, obj=None):
         fields = super().get_readonly_fields(request, obj)
+        if obj and obj.quotation_line_id:
+            return (*fields, "invoice", "job_equipment", "quotation_line", "category",
+                    "description", "quantity", "unit_price", "line_total")
         if obj and hasattr(obj, "pendingservicecharge"):
             return (
                 *fields, "invoice", "job_equipment", "quotation_line",
                 "quantity", "unit_price", "line_total",
             )
         return fields
+
+    def parent_ids(self, obj, parent_id, change):
+        ids = super().parent_ids(obj, parent_id, change)
+        if change:
+            ids.add(m.InvoiceLine.objects.values_list("invoice_id", flat=True).get(pk=obj.pk))
+        return ids
+
+    def delete_model(self, request, obj):
+        self.lock_draft_parents(m.Invoice, self.parent_ids(obj, obj.invoice_id, change=True))
+        super().delete_model(request, obj)
 
 
 class RentalStockForm(forms.ModelForm):
