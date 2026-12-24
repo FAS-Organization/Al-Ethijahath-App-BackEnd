@@ -1294,6 +1294,10 @@ class WorkStatusForm(forms.ModelForm):
                 job = m.ServiceJob.objects.select_for_update().get(pk=job.pk)
                 if job.status in lifecycle.TERMINAL_JOBS:
                     self.add_error("job", "Choose an open job for new equipment.")
+                else:
+                    cleaned["job"] = job
+            elif job and current:
+                cleaned["job"] = current.job
             if current and target == "cancelled" and current.status != "cancelled":
                 lifecycle.check_departures(m.JobEquipment.objects.filter(pk=current.pk))
                 self.cancelling = True
@@ -1330,6 +1334,13 @@ class WorkCancellationAdmin:
 
 class ServiceJobAdmin(WorkCancellationAdmin, ScopedAdmin):
     form = WorkStatusForm
+
+    def get_fields(self, request, obj=None):
+        fields = list(super().get_fields(request, obj))
+        if "job_type" in fields:
+            fields.remove("job_type")
+            fields.insert(0, "job_type")
+        return fields
     search_fields = ("id__exact", "company__name", "site__name", "description")
     list_filter = ("status", "job_type")
 
@@ -1658,11 +1669,36 @@ class AMCCoverageAdmin(ScopedAdmin):
         "internal_reference",
         "contract_number",
         "equipment",
+        "company_name",
+        "current_site",
         "start_date",
         "end_date",
         "is_active",
+        "eligible_today",
     )
-    list_select_related = ("contract", "equipment")
+    list_select_related = ("contract__company", "equipment__current_site", "equipment__equipment_type")
+    search_fields = ("internal_reference", "contract__contract_number", "contract__company__name",
+                     "equipment__serial_number", "equipment__customer_asset_number",
+                     "equipment__current_site__name")
+    list_filter = ("is_active", "contract__status")
+
+    def get_queryset(self, request):
+        from .amc_eligibility import coverage_rows
+        return super().get_queryset(request).annotate(
+            currently_eligible=Exists(coverage_rows().filter(pk=OuterRef("pk")))
+        )
+
+    @admin.display(description="Company", ordering="contract__company__name")
+    def company_name(self, obj):
+        return obj.contract.company.name
+
+    @admin.display(description="Current site", ordering="equipment__current_site__name")
+    def current_site(self, obj):
+        return obj.equipment.current_site.name
+
+    @admin.display(description="Eligible today", boolean=True, ordering="currently_eligible")
+    def eligible_today(self, obj):
+        return obj.currently_eligible
 
     @admin.display(description="Contract", ordering="contract__contract_number")
     def contract_number(self, obj):

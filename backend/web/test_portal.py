@@ -72,6 +72,8 @@ class PortalTests(APITestCase):
             company=self.co, current_site=active_site, equipment_type=self.e.equipment_type,
         )
         open_job = self.job()
+        open_job.site = active_site
+        open_job.save(update_fields=["site"])
         for obj, parent, child, saved, available in (
             (job, "company", "site", self.site, active_site),
             (self.e, "company", "current_site", self.site, active_site),
@@ -362,7 +364,7 @@ class PortalTests(APITestCase):
         )
         add = reverse("admin:web_servicejob_add")
         page = browser.get(add, {"choice_company": self.co.pk, "choice_site": retired_site.pk})
-        self.assertContains(page, 'data-depends-on="company"')
+        self.assertContains(page, 'data-depends-on="company job_type requested_date"')
         form = page.context["adminform"].form
         self.assertSetEqual(set(form.fields["site"].queryset), {self.site})
         self.assertFalse(form.fields["region"].queryset.exists())

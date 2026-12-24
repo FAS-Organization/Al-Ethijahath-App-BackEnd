@@ -506,6 +506,8 @@ class ServiceJob(Record):
                 "region",
                 "Region must match the site.",
             )
+        from .amc_eligibility import validate_job
+        validate_job(self)
 
     def __str__(self):
         return f"Job {self.pk}"
@@ -578,6 +580,8 @@ class JobEquipment(Record):
                 "amc_coverage",
                 "Coverage belongs to another machine.",
             )
+        from .amc_eligibility import validate_job_equipment
+        validate_job_equipment(self)
 
     def __str__(self):
         return self.reference
@@ -668,6 +672,8 @@ class ServiceAppointment(Record):
                         "assignment": "Assignment visit purpose does not match appointment."
                     }
                 )
+        from .amc_eligibility import validate_appointment
+        validate_appointment(self)
 
 
 class RescheduleRequest(Record):

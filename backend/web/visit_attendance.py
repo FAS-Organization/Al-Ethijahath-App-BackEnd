@@ -11,6 +11,7 @@ from django.views.decorators.http import require_POST
 
 from . import models as m
 from .appointment_schedule import ACTIVE_APPOINTMENT_STATUSES, OPEN_RESCHEDULE_STATUSES
+from .amc_eligibility import eligible_date, eligible_visit
 from .staff_events import regional, send
 from .work_lifecycle import lock_machine
 
@@ -56,7 +57,9 @@ def available(profile, visit, now):
         return None
     zone = ZoneInfo(job.region.timezone)
     today = timezone.localdate(now, zone)
-    if timezone.localdate(visit.scheduled_start, zone) <= today <= timezone.localdate(visit.scheduled_end, zone):
+    if (timezone.localdate(visit.scheduled_start, zone) <= today <= timezone.localdate(visit.scheduled_end, zone)
+            and eligible_date(machine, today, visit.purpose)
+            and eligible_visit(machine, visit.scheduled_start, visit.scheduled_end, purpose=visit.purpose)):
         return "arrival"
 
 

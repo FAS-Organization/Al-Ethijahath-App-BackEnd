@@ -5,15 +5,17 @@ from django import forms
 from django.db.models import Q
 
 from . import models as m
+from .amc_eligibility import coverage_rows, for_job
 
 
 # Child field, then the fields that determine its choices, in dependency order.
 DEPENDENCIES = {
     m.CustomerSite: {"region": ("company",)},
-    m.ServiceJob: {"site": ("company",), "region": ("site",)},
+    m.ServiceJob: {"company": ("job_type", "requested_date"),
+                   "site": ("company", "job_type", "requested_date"), "region": ("site",)},
     m.Equipment: {"current_site": ("company",)},
     m.AMCEquipmentCoverage: {"equipment": ("contract",)},
-    m.JobEquipment: {"equipment": ("job",), "amc_coverage": ("equipment",)},
+    m.JobEquipment: {"equipment": ("job",), "amc_coverage": ("equipment", "job")},
     m.InspectionReport: {"assignment": ("job_equipment", "technician")},
     m.JobCompletionCard: {"assignment": ("job_equipment", "technician"),
                           "previous_version": ("job_equipment", "version")},
@@ -72,6 +74,19 @@ def appointment_technicians(rows, machine):
 
 def eligible(model, child, rows, parents, instance):
     first = parents[0]
+    if model is m.ServiceJob and child == "company":
+        kind, date = parents
+        if kind == "amc":
+            return rows.filter(pk__in=coverage_rows(date).values("contract__company_id"))
+        return rows
+    if model is m.ServiceJob and child == "site":
+        company, kind, date = parents
+        rows = rows.filter(company=company, is_active=True)
+        if kind == "amc":
+            rows = rows.filter(pk__in=coverage_rows(date, region=company.region).filter(
+                contract__company=company,
+            ).values("equipment__current_site_id"))
+        return rows
     if model is m.Invoice and child == "job":
         return rows.filter(company_id=first.pk).exclude(status=m.ServiceJob.Status.CANCELLED)
     if model is m.CustomerSite:
@@ -88,7 +103,10 @@ def eligible(model, child, rows, parents, instance):
         company_id = first.company_id if child == "equipment" else first.pk
         rows = rows.filter(company_id=company_id)
         if model is m.JobEquipment:
-            return rows.filter(is_retired=False)
+            rows = rows.filter(current_site_id=first.site_id, is_retired=False)
+            if first.job_type == "amc":
+                rows = rows.filter(pk__in=for_job(first).values("equipment_id"))
+            return rows
         if model in (m.ServiceJob, m.Equipment):
             return rows.filter(is_active=True)
         return rows
@@ -106,7 +124,11 @@ def eligible(model, child, rows, parents, instance):
             rows = rows.exclude(status=m.Quotation.Status.APPROVED)
         return rows
     if child == "amc_coverage":
-        return rows.filter(equipment=first, is_active=True)
+        rows = rows.filter(equipment=first, is_active=True)
+        job = parents[1]
+        if job.job_type == "amc":
+            rows = rows.filter(pk__in=for_job(job).filter(equipment=first).values("pk"))
+        return rows
     if model in (m.InspectionReport, m.JobCompletionCard):
         purpose = "inspection" if model is m.InspectionReport else "repair"
         rows = rows.filter(job_equipment=first, purpose=purpose)
@@ -213,7 +235,15 @@ def dependent_form(base, model, request):
                             value = parent.queryset.filter(pk=value).first() if value else None
                         except (ValueError, TypeError, OverflowError):
                             value = None
+                    elif isinstance(parent, forms.DateField):
+                        try:
+                            value = parent.to_python(value)
+                        except forms.ValidationError:
+                            value = None
                     parents.append(value)
+                if model is m.JobEquipment and child == "amc_coverage" and parents[1]:
+                    if parents[1].job_type == "amc":
+                        widget.attrs["data-select-sole"] = "yes"
                 if child == "technician":
                     assignment = parents[0]
                     if model is m.ServiceAppointment:
@@ -264,20 +294,28 @@ def dependent_form(base, model, request):
                     continue
 
                 rows = field.queryset
+                optional = {"job_type", "requested_date"} if model is m.ServiceJob else set()
                 choices = (eligible(model, child, rows, parents, self.instance)
-                           if all(p is not None and p != "" for p in parents) else rows.none())
+                           if all(name in optional or (p is not None and p != "")
+                                  for name, p in zip(names, parents)) else rows.none())
                 # When reopening a record, retain an older selection within the user's scope.
                 saved = getattr(self.instance, child + "_id", None)
                 def original_value(name):
                     return getattr(self.instance, self.instance._meta.get_field(name).attname)
 
                 same_parents = all(
-                    str(original_value(name)) == str(getattr(value, "pk", value))
+                    str(original_value(name) or "") == str(getattr(value, "pk", value) or "")
                     for name, value in zip(names, parents)
                 )
                 if saved and same_parents:
                     choices = rows.filter(Q(pk__in=choices.values("pk")) | Q(pk=saved))
                 field.queryset = choices
+                if (model is m.JobEquipment and child == "amc_coverage"
+                        and widget.attrs.get("data-select-sole") and not self.is_bound
+                        and self.instance._state.adding and not self[child].value()):
+                    ids = list(choices.values_list("pk", flat=True)[:2])
+                    if len(ids) == 1:
+                        self.initial[child] = ids[0]
 
     if "technician" in rules and {"assignment", "technician"} <= RelatedForm.base_fields.keys():
         fields = {}
