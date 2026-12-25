@@ -5,6 +5,7 @@
     {% if visit_warnings %}<script defer src="{% static 'web/assignment-visits.js' %}"></script>{% endif %}
     <script defer src="{% static 'web/signature-pad.js' %}"></script>
     {% if task == "visit-review" %}{{ form.media }}{% endif %}
+    {% if task == "rental-review" %}<script defer src="{% static 'web/rental-quantity.js' %}"></script>{% endif %}
 {% endblock %}
 {% block content %}
 <p>{{ record_label }}</p>
@@ -26,7 +27,7 @@
             {% empty %}<tr><td colspan="3">No items in this order.</td></tr>{% endfor %}
         </tbody>
     </table>
-    <p>Confirming deducts the requested quantities. If any item is unavailable, the whole order stays pending. Declining leaves stock unchanged.</p>
+    <p>Enter the quantities agreed with the customer. Only confirmed units are deducted. The original request is retained; declining leaves stock unchanged.</p>
 {% endif %}
 {% if tablet %}
     <p>Job equipment {{ tablet.reference }} · Report version {{ tablet.version }}</p>

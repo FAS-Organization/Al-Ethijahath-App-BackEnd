@@ -1211,13 +1211,20 @@ class RentalStockForm(forms.ModelForm):
         fields = "__all__"
         help_texts = {
             "available": "Units available now. Confirmation deducts stock automatically. "
-                         "Add returned units here once they are ready to rent again.",
+                         "Confirmed returns restore stock automatically.",
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.instance.pk:
             self.initial["original_available"] = self.instance.available
+
+    def clean_image(self):
+        image = self.cleaned_data.get("image")
+        if image and hasattr(image, "image"):
+            if image.size > 5 * 1024 * 1024 or image.image.format not in ("JPEG", "PNG", "WEBP"):
+                raise ValidationError("Upload a JPEG, PNG or WebP image, up to 5 MB.")
+        return image
 
     def clean(self):
         cleaned = super().clean()
@@ -1232,7 +1239,7 @@ class RentalStockForm(forms.ModelForm):
 
 class RentalItemAdmin(ScopedAdmin):
     form = RentalStockForm
-    fields = ("region", "name", "code", "category", "description", "icon", "available",
+    fields = ("region", "name", "code", "category", "description", "image", "available",
               "original_available", "is_active")
     list_display = ("name", "region", "category", "available", "is_active")
     list_filter = ("region", "is_active")
@@ -1254,8 +1261,27 @@ class ReadOnlyOperations(WorkflowAdmin, ReadOnlyAdmin):
 
 
 class RentalOrderAdmin(ReadOnlyOperations):
-    tasks = (("rental-review", "Record phone confirmation"),)
-    list_display = ("id", "region", "company", "status", "created_at", "staff_actions")
+    tasks = (("rental-review", "Record phone confirmation"),
+             ("rental-return", "Review rental return"))
+    list_display = ("id", "region", "company", "status", "created_at", "completed_at", "staff_actions")
+
+    def get_readonly_fields(self, request, obj=None):
+        return (*super().get_readonly_fields(request, obj), "rental_item_history")
+
+    @admin.display(description="Rental items and return history")
+    def rental_item_history(self, obj):
+        rows = obj.items.prefetch_related("returns").order_by("pk")
+        return format_html_join(
+            "", "<p><strong>{}</strong> · Requested: {} · Confirmed: {} · Returned: {}</p><ul>{}</ul>",
+            ((line.name_snapshot, line.quantity,
+              line.confirmed_quantity if line.confirmed_quantity is not None else "Not confirmed",
+              line.returned_quantity,
+              format_html_join("", "<li>Return #{} · {} unit(s) · {} · {}{}</li>",
+                ((r.pk, r.quantity, r.get_status_display(),
+                  r.reviewed_at or r.created_at, f" · {r.reason}" if r.reason else "")
+                 for r in line.returns.all())))
+             for line in rows),
+        )
 
 
 class RescheduleAdmin(ReadOnlyOperations):

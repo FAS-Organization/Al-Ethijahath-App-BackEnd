@@ -46,6 +46,8 @@ urlpatterns = [
     path("service-access/challenges/<uuid:nonce>/verify/", sharing.verify),
     path("service-requests/", requests.service_requests, name="service-requests"),
     path("rentals/", rentals.rentals),
+    path("rentals/images/<int:pk>/", rentals.rental_image),
+    path("rentals/<int:pk>/return/", rentals.request_return),
     path("billing/ledger/", ledger.ledger),
     path("profile/", views.profile_view),
     path("sites/", views.sites_view),

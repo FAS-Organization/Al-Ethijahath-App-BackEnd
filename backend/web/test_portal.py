@@ -1218,6 +1218,14 @@ class PortalTests(APITestCase):
         add = reverse("portal-workflow", args=["invoice-add-charges", invoice.pk])
         self.assertEqual(browser.post(add, {"charges": [brakes.pk, hydraulics.pk]}).status_code, 302)
         self.assertEqual(invoice.lines.count(), 2)
+        from web.staff_forms import task_available
+        self.assertFalse(task_available(self.staff, "invoice-add-charges", invoice))
+        empty = browser.get(add)
+        self.assertContains(empty, "No pending charges available to add.")
+        self.assertNotContains(empty, 'type="submit" class="default"')
+        self.assertContains(browser.post(add, {"charges": [brakes.pk]}),
+                            "No pending charges available to add.")
+        self.assertEqual(invoice.lines.count(), 2)
         brakes.refresh_from_db()
         line_id = brakes.invoice_line_id
         remove = reverse("portal-workflow", args=["invoice-remove-charges", invoice.pk])
@@ -1226,6 +1234,7 @@ class PortalTests(APITestCase):
         self.assertIsNone(brakes.invoice_line_id)
         self.assertFalse(m.InvoiceLine.objects.filter(pk=line_id).exists())
         self.assertEqual(invoice.lines.count(), 1)
+        self.assertTrue(task_available(self.staff, "invoice-add-charges", invoice))
         self.assertContains(browser.get(add), "Brake repair")
 
         discard = reverse("portal-workflow", args=["invoice-discard", invoice.pk])
@@ -1921,7 +1930,7 @@ class PortalTests(APITestCase):
         m.RentalItem.objects.create(region=self.r, name="Empty", code="empty", available=0)
         m.RentalItem.objects.create(region=self.j, name="Lift", code="lift", available=4)
         self.assertEqual(
-            [x["id"] for x in self.client.get(C + "rentals/").data["items"]], ["drill"]
+            [x["id"] for x in self.client.get(C + "rentals/").data["items"]], ["drill", "empty"]
         )
         for code in ["empty", "lift"]:
             self.post(C + "rentals/", {"items": [{"id": code, "quantity": 1}]}, 400)
@@ -1932,7 +1941,7 @@ class PortalTests(APITestCase):
         item.refresh_from_db()
         self.assertEqual(item.available, 0)
         self.client.force_authenticate(self.owner)
-        self.assertEqual(self.client.get(C + "rentals/").data["items"], [])
+        self.assertEqual([row["available"] for row in self.client.get(C + "rentals/").data["items"]], [0, 0])
         self.client.force_authenticate(self.other)
         self.assertFalse(self.client.get(C + "rentals/").data["orders"])
 
@@ -4602,7 +4611,8 @@ class PortalTests(APITestCase):
         self.browser.force_login(self.manager.user)
         self.assertContains(self.browser.get(url), "Available now")
         m.RentalItem.objects.filter(pk=b.pk).update(available=1)
-        data = {"status": "confirmed", "reason": ""}
+        data = {"status": "confirmed", "reason": "",
+                **{f"confirmed_{line.pk}": "2" for line in m.RentalOrderLine.objects.filter(order_id=pk)}}
         self.assertContains(self.browser.post(url, data), "Requested 2, available 1")
         a.refresh_from_db()
         self.assertEqual(a.available, 3)
@@ -4613,6 +4623,100 @@ class PortalTests(APITestCase):
         a.refresh_from_db()
         b.refresh_from_db()
         self.assertEqual((a.available, b.available), (1, 0))
+
+    def test_rental_adjustment_and_independent_partial_returns(self):
+        self.inbox_fixture()
+        a = m.RentalItem.objects.create(region=self.r, name="Generator", code="gen", available=3)
+        b = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=2)
+        pk = self.rental_request((a, 3), (b, 2))
+        order = m.RentalOrder.objects.get(pk=pk)
+        first, second = order.items.order_by("item_id")
+        m.RentalItem.objects.filter(pk=a.pk).update(available=2)
+        url = reverse("portal-workflow", args=["rental-review", pk])
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(url), f'confirmed_{first.pk}')
+        payload = {"status": "confirmed", "reason": "",
+                   f"confirmed_{first.pk}": 2, f"confirmed_{second.pk}": 2}
+        self.assertEqual(self.browser.post(url, payload).status_code, 302)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual((first.quantity, first.confirmed_quantity, second.confirmed_quantity), (3, 2, 2))
+        self.assertEqual((a.available, b.available), (0, 0))
+        return_url = C + f"rentals/{pk}/return/"
+        self.client.force_authenticate(self.owner)
+        self.post(return_url, {"line_id": first.pk, "quantity": 3}, 400)
+        self.post(return_url, {"line_id": first.pk, "quantity": 1}, 201)
+        self.post(return_url, {"line_id": first.pk, "quantity": 1}, 400)
+        self.post(return_url, {"line_id": second.pk, "quantity": 2}, 201)
+        a.refresh_from_db()
+        self.assertEqual(a.available, 0)
+        review_url = reverse("portal-workflow", args=["rental-return", pk])
+        self.assertContains(self.browser.get(review_url), "Pending return")
+        first_return = first.returns.get()
+        second_return = second.returns.get()
+        for row in (first_return, second_return):
+            self.assertEqual(self.browser.post(review_url, {"return_id": row.pk, "status": "confirmed"}).status_code, 302)
+        a.refresh_from_db()
+        b.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual((a.available, b.available, order.status), (1, 2, "confirmed"))
+        self.post(return_url, {"line_id": first.pk, "quantity": 1}, 201)
+        final_return = first.returns.get(status="pending")
+        self.assertEqual(self.browser.post(review_url, {"return_id": final_return.pk, "status": "confirmed"}).status_code, 302)
+        order.refresh_from_db()
+        self.assertEqual(order.status, "completed")
+        self.assertIsNotNone(order.completed_at)
+        self.assertEqual(self.browser.post(review_url, {"return_id": final_return.pk, "status": "confirmed"}).status_code, 403)
+        a.refresh_from_db()
+        self.assertEqual(a.available, 2)
+        self.client.force_authenticate(self.other)
+        self.post(return_url, {"line_id": first.pk, "quantity": 1}, 404)
+
+    def test_rental_zero_line_and_declined_return_do_not_change_stock(self):
+        a = m.RentalItem.objects.create(region=self.r, name="Generator", code="gen", available=2)
+        b = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=2)
+        pk = self.rental_request((a, 2), (b, 2))
+        one, two = m.RentalOrderLine.objects.filter(order_id=pk).order_by("item_id")
+        self.client.force_authenticate(self.staff)
+        path = S + f"rentals/{pk}/review/"
+        self.post(path, {"status": "confirmed", "confirmed_quantities": {str(one.pk): 0, str(two.pk): 0}}, 400)
+        self.post(path, {"status": "confirmed", "confirmed_quantities": {str(one.pk): 3, str(two.pk): 0}}, 400)
+        self.post(path, {"status": "confirmed", "confirmed_quantities": {str(one.pk): 1, str(two.pk): 0}})
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual((a.available, b.available), (1, 2))
+        self.client.force_authenticate(self.owner)
+        return_url = C + f"rentals/{pk}/return/"
+        self.post(return_url, {"line_id": two.pk, "quantity": 1}, 400)
+        self.post(return_url, {"line_id": one.pk, "quantity": 1}, 201)
+        row = one.returns.get()
+        browser = Client()
+        browser.force_login(self.staff)
+        review_url = reverse("portal-workflow", args=["rental-return", pk])
+        self.assertEqual(browser.post(review_url, {"return_id": row.pk, "status": "rejected",
+                                                   "reason": "Not yet received"}).status_code, 302)
+        a.refresh_from_db()
+        one.refresh_from_db()
+        self.assertEqual((a.available, one.returned_quantity), (1, 0))
+        page = browser.get(reverse("admin:web_rentalorder_change", args=[pk]))
+        self.assertContains(page, "Rental items and return history")
+        self.assertContains(page, "Not yet received")
+        self.post(return_url, {"line_id": one.pk, "quantity": 1}, 201)
+
+    def test_rental_images_are_region_scoped(self):
+        item = m.RentalItem.objects.create(region=self.r, code="img", name="Image",
+                                           available=0, image=image())
+        rows = self.client.get(C + "rentals/").data["items"]
+        self.assertEqual(rows[0]["image_id"], item.pk)
+        url = C + f"rentals/images/{item.pk}/"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "image/png")
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"\x89PNG\r\n\x1a\n"))
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_rental_stock_stale_catalog_form_and_manual_restock(self):
         item = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill",
@@ -4862,6 +4966,19 @@ class PortalTests(APITestCase):
         self.assertEqual([(d["id"],d["version"],d["status"]) for d in links],
                          [(docs[1].pk,1,"rejected"),(docs[3].pk,2,"approved")])
         self.assertEqual(m.GeneratedDocument.objects.filter(quotation__in=[first,second]).count(),4)
+        from customer.documents import archive
+        # Repeated publications should not inflate the history count. A later
+        # stale sent snapshot must not displace the approved decision PDF.
+        m.GeneratedDocument.objects.create(
+            quotation=second, template=template, document_number=second.number,
+            visibility="customer", status="ready", published_at=timezone.now(),
+            file="stale.pdf", data_snapshot={"source_status": "sent"},
+        )
+        library = [row for row in archive(self.co) if row["type"] == "quotation"]
+        self.assertEqual({(row["id"], row["previous_version"], row["source_status"]) for row in library},
+                         {(f"pdf-{docs[1].pk}", True, "rejected"),
+                          (f"pdf-{docs[3].pk}", False, "approved")})
+        self.assertEqual(m.GeneratedDocument.objects.filter(quotation__in=[first,second]).count(),5)
         rows = {q["id"]: q for q in self.client.get(C+"maintenance/").data["quotations"]}
         self.assertFalse(rows[first.pk]["is_current"])
         self.assertTrue(rows[second.pk]["is_current"])

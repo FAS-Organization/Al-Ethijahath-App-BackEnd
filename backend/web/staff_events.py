@@ -155,6 +155,11 @@ def workflow_event(actor, action, obj):
     elif action == "rental.requested":
         team(obj.region_id, "rental_requested", f"New rental order #{obj.pk}",
              f"Review the rental request from {obj.company.name}.")
+    elif action == "rental.return_requested":
+        order = obj.line.order
+        team(order.region_id, "rental_requested", f"Rental return requested #{order.pk}",
+             f"{order.company.name} requested return of {obj.quantity} unit(s) of {obj.line.name_snapshot}.",
+             target=order)
     elif action in ("visit.reschedule_requested", "visit.accept_alternative", "visit.withdraw"):
         title = {"visit.reschedule_requested": "Visit change requested",
                  "visit.accept_alternative": "Alternative date accepted",

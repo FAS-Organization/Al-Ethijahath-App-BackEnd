@@ -2756,6 +2756,7 @@ class RentalItem(Record):
     category = models.CharField(max_length=100)
     description = models.TextField(blank=True)
     icon = models.CharField(max_length=32, blank=True)
+    image = models.ImageField(upload_to=private_upload_path, blank=True)
     available = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
 
@@ -2775,10 +2776,11 @@ class RentalOrder(Record):
     region = models.ForeignKey("web.Region", on_delete=models.PROTECT, related_name="+")
     status = models.CharField(
         max_length=12,
-        choices=[("processing", "Pending"), ("confirmed", "Confirmed"), ("rejected", "Declined")],
+        choices=[("processing", "Pending"), ("confirmed", "Confirmed"), ("rejected", "Declined"), ("completed", "Completed")],
         default="processing",
     )
     reason = models.TextField(blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
@@ -2787,12 +2789,16 @@ class RentalOrder(Record):
     class Meta:
         constraints = [
             models.CheckConstraint(
+                condition=Q(status="completed", completed_at__isnull=False)
+                | (~Q(status="completed") & Q(completed_at=None)), name="rental_completed_date"
+            ),
+            models.CheckConstraint(
                 condition=~Q(status="rejected") | ~Q(reason=""), name="declined_rental_reason"
             ),
             models.CheckConstraint(
                 condition=Q(status="processing", reviewed_at=None, reviewed_by=None)
                 | Q(
-                    status__in=["confirmed", "rejected"],
+                    status__in=["confirmed", "rejected", "completed"],
                     reviewed_at__isnull=False,
                     reviewed_by__isnull=False,
                 ),
@@ -2806,12 +2812,49 @@ class RentalOrderLine(Record):
     item = models.ForeignKey("web.RentalItem", on_delete=models.PROTECT, related_name="+")
     name_snapshot = models.CharField(max_length=150)
     quantity = models.PositiveIntegerField()
+    confirmed_quantity = models.PositiveIntegerField(null=True, blank=True)
+    returned_quantity = models.PositiveIntegerField(default=0)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["order", "item"], name="unique_rental_order_item"),
             models.CheckConstraint(condition=Q(quantity__gt=0), name="positive_rental_line"),
+            models.CheckConstraint(
+                condition=(Q(confirmed_quantity=None, returned_quantity=0)
+                           | Q(confirmed_quantity__isnull=False,
+                               confirmed_quantity__lte=F("quantity"),
+                               returned_quantity__lte=F("confirmed_quantity"))),
+                name="rental_line_quantities",
+            ),
         ]
+
+
+class RentalReturn(Record):
+    line = models.ForeignKey(RentalOrderLine, on_delete=models.PROTECT, related_name="returns")
+    quantity = models.PositiveIntegerField()
+    status = models.CharField(max_length=10, default="pending",
+                              choices=[("pending", "Pending"), ("confirmed", "Confirmed"), ("rejected", "Declined")])
+    reason = models.TextField(blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(quantity__gt=0), name="rental_return_positive"),
+            models.UniqueConstraint(fields=["line"], condition=Q(status="pending"),
+                                    name="one_pending_rental_return"),
+            models.CheckConstraint(
+                condition=Q(status="pending", reviewed_at=None, reviewed_by=None)
+                | Q(status__in=["confirmed", "rejected"], reviewed_at__isnull=False, reviewed_by__isnull=False),
+                name="rental_return_review_actor",
+            ),
+            models.CheckConstraint(condition=~Q(status="rejected") | ~Q(reason=""),
+                                   name="rental_return_decline_reason"),
+        ]
+
+    def __str__(self):
+        return f"{self.line.name_snapshot} · {self.quantity} unit(s) · Return #{self.pk}"
 
 
 class QuoteEmailRequest(Record):

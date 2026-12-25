@@ -193,7 +193,8 @@ def shortcut(request, note, obj):
         task, label, purpose = "assign", "Assign repair technician", "repair"
         obj = obj.job_equipment
     elif isinstance(obj, m.RentalOrder) and event == "rental_requested":
-        task, label = "rental-review", "Review rental order"
+        task, label = (("rental-return", "Review rental return") if obj.status == "confirmed"
+                       else ("rental-review", "Review rental order"))
     elif isinstance(obj, m.RescheduleRequest) and event == "visit_request":
         if note.has_newer_visit:
             return None
