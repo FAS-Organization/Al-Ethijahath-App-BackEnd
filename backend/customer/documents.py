@@ -190,10 +190,41 @@ def documents(request):
     return Response({"company_name": c.name, "is_demo": False, "documents": archive(c)})
 
 
+def equipment_photo_response(equipment):
+    """Serve raster photos inline without exposing private storage paths."""
+    if not equipment.photo:
+        raise Http404
+    stream = None
+    try:
+        stream = equipment.photo.open("rb")
+        header = stream.read(12)
+        stream.seek(0)
+    except (FileNotFoundError, OSError) as exc:
+        if stream is not None:
+            stream.close()
+        raise Http404 from exc
+    content_type = (
+        "image/png" if header.startswith(b"\x89PNG\r\n\x1a\n")
+        else "image/jpeg" if header.startswith(b"\xff\xd8\xff")
+        else "image/webp" if header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+        else "image/gif" if header.startswith((b"GIF87a", b"GIF89a"))
+        else None
+    )
+    if not content_type:
+        stream.close()
+        raise Http404
+    response = FileResponse(stream, content_type=content_type, filename="equipment-photo")
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 @api_view(["GET"])
 @permission_classes([IsCustomer])
 def download(request, kind, pk):
     c = request.user.customer_company
+    if kind == "equipment-photo":
+        return equipment_photo_response(get_object_or_404(c.equipment.all(), pk=pk))
     if kind == "pdf":
         doc = get_object_or_404(pdfs(c), pk=pk)
         field, name = doc.file, doc.document_number + ".pdf"
