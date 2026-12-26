@@ -1,0 +1,34 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div class="ae-page" id="ae-workspace">
+    <nav class="ae-crumb" aria-label="Breadcrumb"><a class="ae-back" href="{% url 'admin:index' %}">Overview</a><span aria-hidden="true">/</span><a class="ae-back" href="{{ service_list }}">Services</a><span aria-hidden="true">/</span><span aria-current="page">{{ machine.reference }}</span></nav>
+    <div class="ae-heading">
+        <div><div class="ae-overline">{{ machine.job.get_job_type_display }} · Service {{ machine.reference }}</div>
+            <h1>{{ machine.job.company.name }}</h1>
+            <p>{{ machine.equipment.brand }} {{ machine.equipment.model_name }}{% if machine.equipment.customer_asset_number or machine.equipment.serial_number %} · {{ machine.equipment.customer_asset_number|default:machine.equipment.serial_number }}{% endif %}</p>
+        </div>
+        <a class="ae-button secondary" href="{{ machine_url }}">Open service record →</a>
+    </div>
+    <section class="ae-panel ae-service-summary">
+        <div><small>Service status</small><p><span class="ae-status ae-status-{{ machine.status }}">{{ machine.get_status_display }}</span></p></div>
+        <div><small>Site</small><p>{{ machine.job.site.name }}</p></div>
+        <div><small>Reported issue</small><p>{{ machine.reported_issue|default:machine.job.description }}</p></div>
+        <div><small>Available actions</small><p class="ae-actions">{{ machine_actions|default:"No actions available" }}</p></div>
+    </section>
+    <div class="ae-workspace-grid">
+        {% for section in sections %}
+        <section class="ae-panel ae-section">
+            <div class="ae-panel-head"><h2>{{ section.title }}</h2><a class="ae-record" href="{{ section.url }}">All records →</a></div>
+            {% for record in section.records %}
+            <div class="ae-section-row">
+                <div><a class="ae-record" href="{{ record.url }}">{{ record.label }}</a>{% if record.status %}<small>{{ record.status }}</small>{% endif %}</div>
+                {% if record.actions %}<div class="ae-actions">{{ record.actions }}</div>{% endif %}
+                {% if record.pdf %}<a class="ae-button secondary" href="{{ record.pdf }}"><span class="material-symbols-outlined">picture_as_pdf</span> Download PDF</a>{% endif %}
+            </div>
+            {% empty %}<p class="ae-empty">No records available for this service.</p>{% endfor %}
+        </section>
+        {% endfor %}
+    </div>
+</div>
+{% include "admin/attendance_form.html" %}
+{% endblock %}

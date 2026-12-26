@@ -2,8 +2,10 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django import forms
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.auth.models import Group
+from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import (
     BooleanField, Case, CharField, DecimalField, Exists, F, Max, OuterRef, Prefetch,
@@ -28,6 +30,13 @@ from .admin_columns import LIST_COLUMNS, amc_reference, format_money
 from .admin_fields import UTCDateTimeAdminMixin
 from .admin_labels import ADMIN_LABELS, staff_label
 from .related_choices import DEPENDENCIES, dependent_form
+
+
+if settings.STAFF_UNFOLD_ENABLED:
+    from unfold.admin import ModelAdmin as StaffModelAdmin, checkbox as staff_checkbox
+    from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
+else:
+    StaffModelAdmin = admin.ModelAdmin
 
 
 # Paths lead from an operational record to its single regional account.
@@ -183,8 +192,18 @@ class SuperuserManagement:
         return request.user.is_superuser
 
 
-class ScopedAdmin(UTCDateTimeAdminMixin, admin.ModelAdmin):
+class ScopedAdmin(UTCDateTimeAdminMixin, StaffModelAdmin):
     job_reference_fields = ()
+
+    if settings.STAFF_UNFOLD_ENABLED:
+        @admin.display(description=StaffModelAdmin.action_checkbox.short_description)
+        def action_checkbox(self, obj):
+            # Preserve the record-specific accessible labels of Django admin.
+            return staff_checkbox.render(
+                ACTION_CHECKBOX_NAME, str(obj.pk),
+                attrs={"aria-label": f"Select this object for an action - {obj}"},
+            )
+
     upload_labels = {
         (m.Equipment, "photo"): "Equipment photo",
         (m.AMCContract, "contract_file"): "AMC contract file",
@@ -193,6 +212,12 @@ class ScopedAdmin(UTCDateTimeAdminMixin, admin.ModelAdmin):
 
     def formfield_for_dbfield(self, db_field, request, **kwargs):
         field = super().formfield_for_dbfield(db_field, request, **kwargs)
+        if settings.STAFF_UNFOLD_ENABLED and field is not None and isinstance(
+            field.widget, RelatedFieldWidgetWrapper
+        ):
+            # Existing dependent-choice and completion-source scripts expect
+            # these related links in the same wrapper as the select.
+            field.widget.template_name = "admin/widgets/related_widget_wrapper.html"
         label = self.upload_labels.get((self.model, db_field.name))
         if label and field is not None:
             # Keep the fieldset legend and Django's existing file/clear controls.
@@ -1313,6 +1338,11 @@ class MachineAdmin(WorkCancellationAdmin, WorkflowAdmin):
                 action, visit,
             )
 
+    @admin.display(description="Workspace")
+    def workspace_link(self, obj):
+        return format_html('<a href="{}">Open workspace</a>',
+                           reverse("staff-service-workspace", args=[obj.pk]))
+
     def get_form(self, request, obj=None, change=False, **kwargs):
         form = super().get_form(request, obj, change=change, **kwargs)
         coverage_field = form.base_fields.get("amc_coverage")
@@ -1385,7 +1415,9 @@ class MachineAdmin(WorkCancellationAdmin, WorkflowAdmin):
     def get_list_display(self, request):
         columns = super().get_list_display(request)
         if not self.can_view_quotation_status(request):
-            return tuple(field for field in columns if field != "quotation_status")
+            columns = tuple(field for field in columns if field != "quotation_status")
+        if settings.STAFF_UNFOLD_ENABLED:
+            columns = (*columns, "workspace_link")
         return columns
 
     @admin.display(description="Job type", ordering="job__job_type")
@@ -1526,7 +1558,7 @@ class ReturnedReportAdmin(WorkflowAdmin):
         return False
 
 
-class GroupAdmin(SuperuserManagement, admin.ModelAdmin):
+class GroupAdmin(SuperuserManagement, StaffModelAdmin):
     filter_horizontal = ("permissions",)
     search_fields = ("name",)
 
@@ -1750,7 +1782,7 @@ class RegionAdmin(ScopedAdmin):
 
 ADMIN_CLASSES = {
     m.Region: RegionAdmin,
-    m.EquipmentType: admin.ModelAdmin,
+    m.EquipmentType: StaffModelAdmin,
     m.Equipment: EquipmentAdmin,
     m.CustomerSite: CustomerSiteAdmin,
     m.ServiceAppointment: AppointmentAdmin,

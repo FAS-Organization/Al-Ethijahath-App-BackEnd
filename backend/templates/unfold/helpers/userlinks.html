@@ -1,0 +1,15 @@
+{% load unfold staff_bell static %}
+{% if not is_popup %}
+<div class="flex flex-row gap-3 items-center ml-auto">
+    {% if environment %}{% include "unfold/helpers/label.html" with text=environment.0 type=environment.1 %}{% endif %}
+    {% if has_permission %}
+        {% staff_summary request as feed %}
+        <details id="staff-bell" data-url="{% url 'staff-inbox-preview' %}">
+            {% include "admin/staff_preview.html" with latest=feed.latest unread=feed.unread %}
+        </details>
+        <script defer src="{% static 'web/staff-inbox.js' %}"></script>
+    {% endif %}
+    {% action_list %}
+    {% if nav_global_side %}{{ nav_global_side }}{% endif %}
+</div>
+{% endif %}

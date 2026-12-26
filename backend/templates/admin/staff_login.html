@@ -1,0 +1,7 @@
+{% extends "admin/login.html" %}
+{% load static %}
+{% block login_before %}
+    <img class="ae-login-logo" src="{% static 'web/staff-logo.png' %}" alt="Al-Ethijahath">
+    {# Keep Django's validated next target; Unfold does not render this field. #}
+    <input type="hidden" name="next" value="{{ next }}" form="login-form">
+{% endblock %}
