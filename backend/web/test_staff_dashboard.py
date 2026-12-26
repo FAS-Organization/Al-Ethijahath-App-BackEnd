@@ -96,3 +96,42 @@ class StaffDashboardTests(TestCase):
                 self.client.logout()
                 response = self.client.post(login, dict(credentials, next=target))
                 self.assertRedirects(response, expected, fetch_redirect_response=False)
+
+    def test_branded_login_renders_assets_and_preserves_csrf(self):
+        from django.contrib.staticfiles import finders
+        from django.templatetags.static import static
+
+        login = reverse("admin:login")
+        browser = Client(enforce_csrf_checks=True)
+        page = browser.get(login)
+        self.assertContains(page, "Welcome back.")
+        self.assertContains(page, 'id="login-form"')
+        self.assertContains(page, 'name="csrfmiddlewaretoken"')
+        for asset in ("web/staff-login.css", "web/staff-login.js",
+                      "web/staff-login-forklift.webp", "web/staff-logo.png"):
+            self.assertIsNotNone(finders.find(asset))
+            self.assertContains(page, static(asset))
+        credentials = {"username": self.manager.email, "password": "Test!123"}
+        self.assertEqual(browser.post(login, credentials).status_code, 403)
+        token = browser.cookies["csrftoken"].value
+        invalid = browser.post(login, {
+            **credentials, "password": "not-the-correct-password", "csrfmiddlewaretoken": token,
+        })
+        self.assertEqual(invalid.status_code, 200)
+        self.assertTrue(invalid.context["form"].non_field_errors())
+        self.assertContains(invalid, 'role="alert"')
+        self.assertNotContains(invalid, "not-the-correct-password")
+        self.assertNotIn("_auth_user_id", browser.session)
+        valid = browser.post(login, {**credentials, "csrfmiddlewaretoken": token})
+        self.assertRedirects(valid, reverse("admin:index"), fetch_redirect_response=False)
+
+    def test_active_customer_still_cannot_sign_in_to_staff_admin(self):
+        self.owner.is_active = True
+        self.owner.account_status = "active"
+        self.owner.save(update_fields=["is_active", "account_status"])
+        page = self.client.post(reverse("admin:login"), {
+            "username": self.owner.email, "password": "Test!123",
+        })
+        self.assertEqual(page.status_code, 200)
+        self.assertTrue(page.context["form"].non_field_errors())
+        self.assertNotIn("_auth_user_id", self.client.session)
