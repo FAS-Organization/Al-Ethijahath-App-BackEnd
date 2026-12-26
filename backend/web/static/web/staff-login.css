@@ -1,0 +1,80 @@
+/* Approved Executive Split login. Scoped to this standalone staff template. */
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body.ae-login {
+    font-family: Inter, "Segoe UI", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    background: #fffcf8;
+    color: #302727;
+}
+.ae-login button, .ae-login input { font: inherit; }
+.ae-login h1, .ae-login h2, .ae-login p { margin: 0; }
+.ae-login-page { min-height: 100vh; min-height: 100dvh; display: flex; isolation: isolate; }
+.ae-login-hero {
+    flex: 1; min-width: 0; position: relative; overflow: hidden;
+    background: linear-gradient(146deg, #451319 0%, #7a1e28 58%, #a52d36 100%);
+    color: #fff; padding: 57px 57px 47px;
+    display: flex; flex-direction: column; justify-content: flex-start;
+}
+.ae-login-hero::before { content: ""; position: absolute; border: 1px solid #ffffff25; inset: 22px; pointer-events: none; }
+.ae-hero-mark { font-size: 11px; font-weight: 750; letter-spacing: 2.5px; color: #f3c8c4; position: relative; z-index: 3; }
+.ae-hero-copy { margin-top: clamp(55px, 10vh, 100px); position: relative; z-index: 2; }
+.ae-hero-line { width: 50px; height: 4px; background: #e8a29c; margin-bottom: 26px; }
+.ae-login-hero h2 { font-size: clamp(33px, 4.8vw, 67px); line-height: 1.08; font-weight: 620; letter-spacing: -2.5px; max-width: 540px; color: #fff; }
+.ae-login-hero p { margin-top: 20px; max-width: 340px; color: #e7bebe; font-size: 15px; line-height: 1.6; }
+.ae-hero-footer { margin-top: auto; position: relative; z-index: 3; font-size: 12px; color: #ffd8d1; letter-spacing: .4px; }
+.ae-hero-ring { position: absolute; width: 720px; height: 720px; border: 1px solid #ffffff20; border-radius: 50%; bottom: -410px; right: -245px; box-shadow: 0 0 0 54px #ffffff08, 0 0 0 110px #ffffff08, 0 0 0 165px #ffffff06; pointer-events: none; z-index: 0; }
+.ae-forklift-art { position: absolute; right: 24px; bottom: 36px; width: 61%; max-width: 470px; height: auto; max-height: min(38vh, 360px); object-fit: contain; object-position: right bottom; filter: drop-shadow(0 14px 18px #310b1768); pointer-events: none; z-index: 1; }
+.ae-login-auth { width: 46%; min-width: 430px; display: flex; align-items: center; justify-content: center; padding: 50px 44px; }
+.ae-login-content { max-width: 390px; width: 100%; }
+.ae-brand-logo { width: 184px; height: auto; display: block; object-fit: contain; margin-bottom: 45px; }
+.ae-eyebrow { font-size: 11px; letter-spacing: 1.65px; text-transform: uppercase; font-weight: 700; color: #8a2029; margin-bottom: 13px; }
+.ae-login h1 { font-size: 34px; line-height: 1.13; letter-spacing: -1.4px; font-weight: 750; }
+.ae-subtitle { margin-top: 11px !important; line-height: 1.6; color: #746963; font-size: 14px; }
+.ae-login-form { display: flex; flex-direction: column; gap: 21px; margin-top: 31px; width: 100%; }
+.ae-input-group { display: flex; flex-direction: column; gap: 9px; }
+.ae-input-group label { font-size: 13px; font-weight: 650; }
+.ae-input-group input { height: 51px; width: 100%; border: 1px solid #ded9d2; background: #fff; border-radius: 9px; padding: 0 15px; color: #302727; font-size: 14px; transition: box-shadow .15s, border-color .15s; }
+.ae-input-group input::placeholder { color: #746963; opacity: .8; }
+.ae-input-group input:focus { outline: 0; border-color: #9a2228; box-shadow: 0 0 0 3px #9a222826; }
+.ae-password-wrap { position: relative; }
+.ae-password-wrap input { padding-right: 68px; }
+.ae-toggle-pass { position: absolute; right: 9px; top: 8px; height: 35px; padding: 0 9px; color: #746963; background: transparent; font-size: 12px !important; font-weight: 650 !important; border: 0; border-radius: 5px; cursor: pointer; }
+.ae-toggle-pass:hover { color: #8a2029; }
+.ae-sign-in { height: 51px; width: 100%; display: flex; justify-content: center; align-items: center; gap: 10px; border: 0; background: #8a2029; color: #fff; border-radius: 9px; font-size: 14px !important; font-weight: 700 !important; cursor: pointer; }
+.ae-sign-in:hover { background: #701c23; }
+.ae-sign-in span { font-size: 19px; font-weight: 400; }
+.ae-login button:focus-visible, .ae-login a:focus-visible { outline: 3px solid #c16666; outline-offset: 3px; }
+.ae-form-note { font-size: 12px; color: #746963; line-height: 1.6; }
+.ae-form-note strong { font-weight: 600; color: #302727; }
+.ae-reset-link { font-size: 12px; color: #8a2029; font-weight: 600; }
+.ae-login-errors, .ae-login-messages { margin-top: 18px !important; padding: 12px 14px; background: #fce9e7; border: 1px solid #edc4c3; border-radius: 8px; color: #6e1b1b; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.ae-login-messages { background: #f4eee6; color: #4d413c; border-color: #ded9d2; }
+.ae-login-errors ul, .ae-field-errors ul { margin: 0; padding-inline-start: 19px; }
+.ae-field-errors { font-size: 12px; color: #8a2029; line-height: 1.45; }
+@media (max-height: 720px) and (min-width: 761px) {
+    .ae-login-hero { padding-top: 42px; padding-bottom: 35px; min-height: 650px; }
+    .ae-hero-copy { margin-top: 55px; }
+    .ae-forklift-art { max-height: 285px; }
+}
+@media (max-width: 960px) {
+    .ae-login-hero { padding: 37px 33px; }
+    .ae-hero-copy { margin-top: 66px; }
+    .ae-forklift-art { width: 76%; right: 13px; bottom: 47px; max-height: 245px; }
+    .ae-login-auth { width: 50%; min-width: 320px; padding: 35px; }
+}
+@media (max-width: 760px) {
+    .ae-login-page { flex-direction: column; }
+    .ae-login-hero { min-height: 215px; padding: 31px 28px; justify-content: space-between; }
+    .ae-login-hero::before { inset: 12px; }
+    .ae-hero-mark { font-size: 9px; }
+    .ae-hero-copy { margin-top: 0; max-width: 55%; padding-bottom: 9px; }
+    .ae-login-hero h2 { font-size: clamp(30px, 5vw, 41px); letter-spacing: -.9px; }
+    .ae-hero-line, .ae-login-hero p, .ae-hero-footer { display: none; }
+    .ae-forklift-art { width: 48%; right: 12px; bottom: 17px; max-height: 168px; }
+    .ae-login-auth { flex: 1; width: 100%; min-width: 0; align-items: flex-start; padding: 33px 27px; }
+    .ae-brand-logo { width: 153px; margin-bottom: 26px; }
+    .ae-login h1 { font-size: 29px; }
+    .ae-login-form { margin-top: 26px; gap: 18px; }
+}
+@media (prefers-reduced-motion: reduce) { .ae-input-group input { transition: none; } }

@@ -2,7 +2,7 @@
 {% load static staff_bell %}
 {% block extrahead %}
   {{ block.super }}
-  {% if has_permission and not is_popup %}
+  {% if has_permission and not is_popup and not staff_unfold %}
     <link rel="stylesheet" href="{% static 'web/staff-inbox.css' %}">
     <script defer src="{% static 'web/staff-inbox.js' %}"></script>
   {% endif %}

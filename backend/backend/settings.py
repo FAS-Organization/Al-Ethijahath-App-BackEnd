@@ -21,6 +21,9 @@ DEBUG = os.getenv('DEBUG', 'True') == 'True'
 ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
 
 
+# Employee-dashboard trial. Disable and restart to restore the original admin.
+STAFF_UNFOLD_ENABLED = os.getenv("STAFF_UNFOLD_ENABLED", "True").strip().lower() in ("true", "1", "yes")
+
 # Application definition
 
 INSTALLED_APPS = [
@@ -35,6 +38,11 @@ INSTALLED_APPS = [
     'corsheaders',
     'web',
 ]
+
+if STAFF_UNFOLD_ENABLED:
+    INSTALLED_APPS.insert(0, "unfold")
+    LOGIN_REDIRECT_URL = "admin:index"
+    from .staff_theme import UNFOLD
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",

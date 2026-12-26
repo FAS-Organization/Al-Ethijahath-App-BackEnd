@@ -3,6 +3,7 @@ import tempfile
 from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO, StringIO
+from html.parser import HTMLParser
 from uuid import uuid4
 from unittest.mock import patch
 
@@ -36,6 +37,58 @@ def image():
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
 )
 class PortalTests(APITestCase):
+    def assert_admin_cell(self, response, field, text):
+        # Unfold adds layout classes to the same semantic table cells.
+        # Verify the column class and visible value, independent of styling.
+        class Cells(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.current = None
+                self.values = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag in ("td", "th") and f"field-{field}" in dict(attrs).get("class", "").split():
+                    self.current = []
+
+            def handle_data(self, data):
+                if self.current is not None:
+                    self.current.append(data)
+
+            def handle_endtag(self, tag):
+                if tag in ("td", "th") and self.current is not None:
+                    self.values.append(" ".join("".join(self.current).split()))
+                    self.current = None
+
+        self.assertEqual(response.status_code, 200)
+        parser = Cells()
+        parser.feed(response.content.decode(response.charset))
+        self.assertIn(text, parser.values)
+
+    def assert_admin_link(self, response, href, text):
+        class Links(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.current = None
+                self.values = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "a" and dict(attrs).get("href") == href:
+                    self.current = []
+
+            def handle_data(self, data):
+                if self.current is not None:
+                    self.current.append(data)
+
+            def handle_endtag(self, tag):
+                if tag == "a" and self.current is not None:
+                    self.values.append(" ".join("".join(self.current).split()))
+                    self.current = None
+
+        self.assertEqual(response.status_code, 200)
+        parser = Links()
+        parser.feed(response.content.decode(response.charset))
+        self.assertIn(text, parser.values)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -662,7 +715,8 @@ class PortalTests(APITestCase):
         browser = Client()
         browser.force_login(self.staff)
         page = browser.get(reverse("admin:web_serviceupdate_changelist"))
-        self.assertContains(page, f'class="field-update"><a href="/admin/web/serviceupdate/{update.pk}/change/">#{update.pk}</a>')
+        self.assert_admin_link(page, f"/admin/web/serviceupdate/{update.pk}/change/", f"#{update.pk}")
+        self.assert_admin_cell(page, "update", f"#{update.pk}")
         for heading in ("Job equipment", "Status", "Company", "Job site", "Equipment", "Update time"):
             self.assertContains(page, heading)
         context = f"{self.co.name} · {self.site.name} · {self.e}"
@@ -684,7 +738,7 @@ class PortalTests(APITestCase):
                 prefix = f"admin:web_{obj._meta.model_name}"
                 page = browser.get(reverse(prefix + "_changelist"))
                 url = reverse(prefix + "_change", args=[obj.pk])
-                self.assertContains(page, f'<a href="{url}">{label}</a>')
+                self.assert_admin_link(page, f"{url}", f"{label}")
                 self.assertNotContains(page, staff_label(obj))
                 self.assertContains(page, self.co.name)
                 for field in fields:
@@ -702,7 +756,7 @@ class PortalTests(APITestCase):
         self.assertContains(page, f"Job {machine.job_id} · {place}")
         page = browser.get(reverse("admin:web_servicejob_changelist"))
         job_url = reverse("admin:web_servicejob_change", args=[machine.job_id])
-        self.assertContains(page, f'<a href="{job_url}">Job {machine.job_id}</a>')
+        self.assert_admin_link(page, f"{job_url}", f"Job {machine.job_id}")
         self.assertNotContains(page, staff_label(machine.job))
         for field in ("company", "job_site", "job_equipment"):
             self.assertContains(page, f"field-{field}")
@@ -758,7 +812,7 @@ class PortalTests(APITestCase):
         page = browser.get(reverse("admin:web_reschedulerequest_changelist"))
         from web.admin_labels import staff_label
         request_url = reverse("admin:web_reschedulerequest_change", args=[reschedule.pk])
-        self.assertContains(page, f'<a href="{request_url}">#{reschedule.pk}</a>')
+        self.assert_admin_link(page, f"{request_url}", f"#{reschedule.pk}")
         self.assertNotContains(page, staff_label(reschedule))
         for field, value in (
             ("job_equipment", machine.reference), ("company", self.co.name),
@@ -771,7 +825,7 @@ class PortalTests(APITestCase):
 
         machine_page = browser.get(reverse("admin:web_jobequipment_changelist"))
         machine_url = reverse("admin:web_jobequipment_change", args=[machine.pk])
-        self.assertContains(machine_page, f'<a href="{machine_url}">{machine.reference}</a>')
+        self.assert_admin_link(machine_page, f"{machine_url}", f"{machine.reference}")
         self.assertNotContains(machine_page, staff_label(machine))
         for field in ("job_company", "job_site", "equipment", "technician_assignments"):
             self.assertContains(machine_page, f'field-{field}')
@@ -940,11 +994,11 @@ class PortalTests(APITestCase):
         record = reverse("admin:web_inspectionreport_change", args=[report.pk])
         browser = Client()
         browser.force_login(self.staff)
-        self.assertContains(browser.get(action), f'<a href="{record}">Back to record</a>')
+        self.assert_admin_link(browser.get(action), f"{record}", f"Back to record")
         page = browser.post(action, follow=True)
         pdf = report.pdfs.get()
         pdf_url = reverse("portal-staff-file", args=["pdf", pdf.pk, "file"])
-        self.assertContains(page, f'<a href="{pdf_url}">Download PDF</a>')
+        self.assert_admin_link(page, f"{pdf_url}", f"Download PDF")
         download = browser.get(pdf_url)
         self.assertEqual(download.status_code, 200)
         self.assertTrue(b"".join(download.streaming_content).startswith(b"%PDF-"))
@@ -1074,8 +1128,8 @@ class PortalTests(APITestCase):
             page = browser.get(url)
             self.assertContains(page, "column-work_status")
             self.assertContains(page, "column-quotation_status")
-            self.assertContains(page, '<td class="field-work_status">Scheduled</td>', html=True)
-            self.assertContains(page, '<td class="field-quotation_status">Approved</td>', html=True)
+            self.assert_admin_cell(page, "work_status", "Scheduled")
+            self.assert_admin_cell(page, "quotation_status", "Approved")
             cl = page.context["cl"]
             self.assertEqual({row.pk: cl.model_admin.quotation_status(row) for row in cl.result_list}, {
                 approved.pk: "Approved", sent.pk: "Sent", expired.pk: "Expired",
@@ -1102,15 +1156,15 @@ class PortalTests(APITestCase):
         browser.force_login(self.staff)
         page = browser.get(reverse("admin:web_jobassignment_changelist"))
         url = reverse("admin:web_jobassignment_change", args=[assignment.pk])
-        self.assertContains(page, f'<a href="{url}">#{assignment.pk}</a>')
+        self.assert_admin_link(page, f"{url}", f"#{assignment.pk}")
         for field in ("job_equipment", "company", "job_site", "equipment", "technician", "purpose"):
             self.assertContains(page, f'field-{field}')
         for value in (machine.reference, self.co.name, self.site.name, str(self.e), str(tech)):
             self.assertContains(page, value)
         self.assertContains(page, "Work status")
         self.assertContains(page, "Assignment status")
-        self.assertContains(page, '<td class="field-work_status">Completed</td>', html=True)
-        self.assertContains(page, '<td class="field-assignment_status">Accepted</td>', html=True)
+        self.assert_admin_cell(page, "work_status", "Completed")
+        self.assert_admin_cell(page, "assignment_status", "Accepted")
         assignment.refresh_from_db()
         self.assertEqual(assignment.status, m.JobAssignment.Status.ACCEPTED)
 
@@ -1311,7 +1365,7 @@ class PortalTests(APITestCase):
         self.assertEqual(cl.model_admin.paid_amount(rows[partial.pk]), "30.00")
         self.assertEqual(cl.model_admin.credited_amount(rows[partial.pk]), "15.00")
         self.assertEqual(cl.model_admin.pending_amount(rows[partial.pk]), "55.00")
-        self.assertContains(page, '<td class="field-payment_status">Partially paid</td>', html=True)
+        self.assert_admin_cell(page, "payment_status", "Partially paid")
         for lookup, expected in (
             ({"payment_status": "unpaid"}, [unpaid]),
             ({"payment_status": "partially_paid"}, [partial, future]),
@@ -5008,8 +5062,8 @@ class PortalTests(APITestCase):
 
         def assert_links(inspection_label, repair_label):
             page = browser.get(url)
-            self.assertContains(page, f'<a href="{inspection}">{inspection_label} (Inspection)</a>', html=True)
-            self.assertContains(page, f'<a href="{repair}">{repair_label} (Repair / maintenance)</a>', html=True)
+            self.assert_admin_link(page, f"{inspection}", f"{inspection_label} (Inspection)")
+            self.assert_admin_link(page, f"{repair}", f"{repair_label} (Repair / maintenance)")
 
         assert_links("Reassign technician", "Assign technician")
         self.assertEqual(browser.get(inspection).context["form"].initial["purpose"], "inspection")
@@ -5027,7 +5081,7 @@ class PortalTests(APITestCase):
 
         self.assignment.status = "completed"
         self.assignment.save(update_fields=["status"])
-        self.assertContains(browser.get(url), f'<a href="{base}">Assign technician</a>', html=True)
+        self.assert_admin_link(browser.get(url), f"{base}", f"Assign technician")
         # Finished inspection must not block a first repair assignment.
         m.JobAssignment.objects.create(
             job_equipment=machine, purpose="repair", technician=self.t2, assigned_by=self.manager.user,
@@ -5140,7 +5194,7 @@ class PortalTests(APITestCase):
             self.assertEqual(list(page.context["cl"].result_list), [self.site])
         page = browser.get(reverse("admin:web_equipment_changelist"))
         self.assertContains(page, "Current site")
-        self.assertContains(page, '<td class="field-site_name">North Warehouse</td>', html=True)
+        self.assert_admin_cell(page, "site_name", "North Warehouse")
 
     def test_admin_usability_invoice_formatting_due_date_and_line_precision(self):
         from django.contrib.admin.utils import lookup_field
@@ -5175,7 +5229,7 @@ class PortalTests(APITestCase):
         browser.force_login(self.staff)
         page = browser.get(reverse("admin:web_invoice_changelist"))
         self.assertContains(page, "Due date")
-        self.assertContains(page, '<td class="field-total">1,234.50</td>', html=True)
+        self.assert_admin_cell(page, "total", "1,234.50")
         self.assertContains(page, "<strong>Overdue</strong>", html=True, count=1)
         cl = page.context["cl"]
         rows = {row.pk: row for row in cl.result_list}
