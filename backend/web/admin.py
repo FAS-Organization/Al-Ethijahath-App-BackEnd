@@ -13,7 +13,7 @@ from .models import CustomerCompany, User
 
 from . import models
 from .admin_fields import UTCDateTimeAdminMixin
-from .portal_admin import ADMIN_CLASSES, ScopedAdmin, SuperuserManagement, Group, GroupAdmin, StaffModelAdmin
+from .portal_admin import ADMIN_CLASSES, ScopedAdmin, SuperuserManagement, Group, GroupAdmin
 
 # Custom user forms: our User uses email instead of username.
 class CustomUserCreationForm(UserCreationForm):
@@ -40,7 +40,7 @@ class CustomUserChangeForm(UserChangeForm):
 
 
 @admin.register(models.User)
-class CustomUserAdmin(SuperuserManagement, UTCDateTimeAdminMixin, UserAdmin, StaffModelAdmin):
+class CustomUserAdmin(SuperuserManagement, UTCDateTimeAdminMixin, UserAdmin):
     add_form = CustomUserCreationForm
     form = CustomUserChangeForm
     model = models.User
@@ -365,8 +365,3 @@ class CreditNoteAdmin(ScopedAdmin):
     def save_model(self, request, obj, form, change):
         obj.created_by = request.user
         super().save_model(request, obj, form, change)
-
-
-if settings.STAFF_UNFOLD_ENABLED:
-    admin.site.index_template = "admin/staff_dashboard.html"
-    admin.site.login_template = "admin/staff_login.html"

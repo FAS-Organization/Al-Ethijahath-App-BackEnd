@@ -2,6 +2,7 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace as Record
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -69,7 +70,6 @@ class BrandedPDFTests(TestCase):
             self.check_pdf("invoice", ITEMS, example() | {"qr": ASSETS / "missing.png"})
 
     def test_invoice_projection_excludes_internal_data(self):
-        from types import SimpleNamespace as Record
         from customer.pdf_templates.context import publication_data
         region = Record(timezone="Asia/Riyadh", payment_qr=None, bank_details="Bank")
         source = Record(currency="SAR", subtotal=100, discount=1, tax_amount=3, total=102,
@@ -80,3 +80,55 @@ class BrandedPDFTests(TestCase):
         self.assertEqual(data["total"], 102)
         self.assertNotIn("internal_notes", data)
         self.check_pdf("invoice", ITEMS[:1], data)
+
+    def equipment_context(self, kind, snapshot, equipment):
+        from customer.pdf_templates.context import publication_data
+
+        source = Record(
+            get_status_display=lambda: "Pending approval", version=1,
+            finalized_at=None, submitted_at=datetime(2026, 12, 3, tzinfo=timezone.utc),
+            remarks="Inspection notes", work_summary="Work performed",
+            final_condition="Operational", out_of_scope_notes="",
+            currency="SAR", subtotal=100, discount=0, tax_amount=15, total=115,
+            customer_summary="Replace hose", estimated_completion_text="2 days",
+            terms="", sent_at=datetime(2026, 12, 3, tzinfo=timezone.utc), expires_at=None,
+        )
+        machine = Record(reference="25A", equipment_snapshot=snapshot,
+                         equipment=equipment, reported_issue="Hydraulic leak")
+        return publication_data(
+            kind, source, Record(pk=25, region=Record(timezone="Asia/Riyadh")),
+            machine, "DEMO-25A", Record(fixed_content={}), "Customer", "Warehouse",
+        )
+
+    def test_admin_created_equipment_without_snapshot(self):
+        equipment = Record(equipment_type=Record(name="Forklift"), brand="Toyota",
+                           model_name="8FD25", customer_asset_number="FL-001",
+                           serial_number="SER-123")
+        for kind in ("inspection", "quotation", "completion"):
+            with self.subTest(kind=kind):
+                data = self.equipment_context(kind, {}, equipment)
+                self.assertEqual(data["equipment"], "Forklift · Toyota · 8FD25 · FL-001 · S/N: SER-123")
+                self.check_pdf(kind, ITEMS if kind == "quotation" else [], data)
+
+    def test_complete_snapshot_remains_authoritative(self):
+        snapshot = dict(equipment_type="Crane", brand="Original brand", model_name="Original model",
+                        customer_asset_number="OLD-001", serial_number="OLD-SERIAL")
+        # A complete snapshot should not need the current equipment record.
+        data = self.equipment_context("inspection", snapshot, None)
+        self.assertEqual(data["equipment"],
+                         "Crane · Original brand · Original model · OLD-001 · S/N: OLD-SERIAL")
+
+    def test_partial_snapshot_fills_missing_keys_without_overwriting_saved_values(self):
+        equipment = Record(equipment_type=Record(name="Forklift"), brand="Toyota",
+                           model_name="8FD25", customer_asset_number="FL-001",
+                           serial_number="SER-123")
+        snapshot = {"equipment_type": "Crane", "brand": "Old brand", "customer_asset_number": ""}
+        data = self.equipment_context("completion", snapshot, equipment)
+        self.assertEqual(data["equipment"], "Crane · Old brand · 8FD25 · S/N: SER-123")
+        self.assertEqual(snapshot, {"equipment_type": "Crane", "brand": "Old brand", "customer_asset_number": ""})
+
+    def test_optional_identifiers_are_not_invented(self):
+        equipment = Record(equipment_type=Record(name="Forklift"), brand="", model_name="",
+                           customer_asset_number="", serial_number="")
+        data = self.equipment_context("inspection", {}, equipment)
+        self.assertEqual(data["equipment"], "Forklift")

@@ -1,5 +1,4 @@
 from django.contrib import admin
-from django.conf import settings
 from django.urls import include, path
 
 from web import dispatch, operations, repair_inspection, staff_files, staff_forms
@@ -68,12 +67,3 @@ urlpatterns = [
     path("api/v1/auth/", include("accounts.urls")),
     path("api/v1/customer/", include("customer.urls")),
 ]
-
-if settings.STAFF_UNFOLD_ENABLED:
-    from web import staff_dashboard
-
-    urlpatterns.insert(0, path(
-        "admin/workspace/service/<int:pk>/",
-        admin.site.admin_view(staff_dashboard.workspace),
-        name="staff-service-workspace",
-    ))

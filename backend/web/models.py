@@ -506,6 +506,8 @@ class ServiceJob(Record):
                 "region",
                 "Region must match the site.",
             )
+        from .amc_eligibility import validate_job
+        validate_job(self)
 
     def __str__(self):
         return f"Job {self.pk}"
@@ -578,6 +580,8 @@ class JobEquipment(Record):
                 "amc_coverage",
                 "Coverage belongs to another machine.",
             )
+        from .amc_eligibility import validate_job_equipment
+        validate_job_equipment(self)
 
     def __str__(self):
         return self.reference
@@ -668,6 +672,8 @@ class ServiceAppointment(Record):
                         "assignment": "Assignment visit purpose does not match appointment."
                     }
                 )
+        from .amc_eligibility import validate_appointment
+        validate_appointment(self)
 
 
 class RescheduleRequest(Record):
@@ -1232,12 +1238,22 @@ class Invoice(Record):
                 "currency",
                 "Currency must match region.",
             )
+        if self.pk and self.lines.filter(quotation_line__isnull=False).exists():
+            original = Invoice.objects.get(pk=self.pk)
+            if any(getattr(self, name) != getattr(original, name)
+                   for name in ("job_id", "company_id", "region_id", "currency")):
+                raise ValidationError("Remove linked quotation lines before changing the invoice job or customer.")
 
     def save(self, *args, **kwargs):
         if self._state.adding:
             return super().save(*args, **kwargs)
         with transaction.atomic():
             original = Invoice.objects.select_for_update().get(pk=self.pk)
+            if any(getattr(self, name) != getattr(original, name)
+                   for name in ("job_id", "company_id", "region_id", "currency")) and original.lines.filter(
+                       quotation_line__isnull=False,
+                   ).exists():
+                raise ValidationError("Remove linked quotation lines before changing the invoice job or customer.")
             if original.status != self.Status.DRAFT:
                 fixed = (
                     "company_id",
@@ -1397,21 +1413,47 @@ class InvoiceLine(Record):
                 "job_equipment",
                 "Machine must belong to invoice job.",
             )
-        if self.quotation_line_id:
-            quote = self.quotation_line.quotation
-            if (
-                not self.job_equipment_id
-                or quote.job_equipment_id != self.job_equipment_id
-            ):
-                raise ValidationError(
-                    {
-                        "quotation_line": "Quotation line must belong to the invoiced machine."
-                    }
-                )
-            if quote.status != "approved":
-                raise ValidationError(
-                    {"quotation_line": "Invoice source quotation must be approved."}
-                )
+        if self.quotation_line_id and self.invoice_id:
+            from .invoice_sources import validate_source
+            validate_source(self)
+
+    def save(self, *args, **kwargs):
+        # A quoted source is an indivisible reservation. Validate again under
+        # row locks, not just in the form (different invoices can race).
+        from .invoice_sources import SOURCE_FIELDS, lock_sources
+        with transaction.atomic():
+            original = InvoiceLine.objects.filter(pk=self.pk).first() if self.pk else None
+            if not self.quotation_line_id and original is None:
+                return super().save(*args, **kwargs)
+            parent_ids = {self.invoice_id}
+            if original:
+                parent_ids.add(original.invoice_id)
+            parents = list(Invoice.objects.select_for_update().filter(
+                pk__in=parent_ids,
+            ).order_by("pk"))
+            if len(parents) != len(parent_ids):
+                raise ValidationError("The invoice no longer exists.")
+            if original:
+                current = InvoiceLine.objects.get(pk=self.pk)
+                if current.invoice_id != original.invoice_id:
+                    raise ValidationError("The invoice line changed. Reload before saving.")
+                if current.quotation_line_id and (
+                    self.invoice_id != current.invoice_id
+                    or self.quotation_line_id != current.quotation_line_id
+                    or any(getattr(self, field) != getattr(current, field) for field in SOURCE_FIELDS)
+                ):
+                    raise ValidationError("Preserve the approved source. Remove and re-import the draft line to change it.")
+            if not self.quotation_line_id:
+                return super().save(*args, **kwargs)
+            if any(row.status != "draft" for row in parents):
+                raise ValidationError("Only draft invoices accept linked line changes.")
+            self.invoice = next(row for row in parents if row.pk == self.invoice_id)
+            sources = lock_sources([self.quotation_line_id])
+            if not sources:
+                raise ValidationError("The quotation line is no longer available.")
+            self.quotation_line = sources[0]
+            self.full_clean()
+            return super().save(*args, **kwargs)
 
 
 class Payment(Record):
@@ -2714,6 +2756,7 @@ class RentalItem(Record):
     category = models.CharField(max_length=100)
     description = models.TextField(blank=True)
     icon = models.CharField(max_length=32, blank=True)
+    image = models.ImageField(upload_to=private_upload_path, blank=True)
     available = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
 
@@ -2733,10 +2776,11 @@ class RentalOrder(Record):
     region = models.ForeignKey("web.Region", on_delete=models.PROTECT, related_name="+")
     status = models.CharField(
         max_length=12,
-        choices=[("processing", "Pending"), ("confirmed", "Confirmed"), ("rejected", "Declined")],
+        choices=[("processing", "Pending"), ("confirmed", "Confirmed"), ("rejected", "Declined"), ("completed", "Completed")],
         default="processing",
     )
     reason = models.TextField(blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
@@ -2745,12 +2789,16 @@ class RentalOrder(Record):
     class Meta:
         constraints = [
             models.CheckConstraint(
+                condition=Q(status="completed", completed_at__isnull=False)
+                | (~Q(status="completed") & Q(completed_at=None)), name="rental_completed_date"
+            ),
+            models.CheckConstraint(
                 condition=~Q(status="rejected") | ~Q(reason=""), name="declined_rental_reason"
             ),
             models.CheckConstraint(
                 condition=Q(status="processing", reviewed_at=None, reviewed_by=None)
                 | Q(
-                    status__in=["confirmed", "rejected"],
+                    status__in=["confirmed", "rejected", "completed"],
                     reviewed_at__isnull=False,
                     reviewed_by__isnull=False,
                 ),
@@ -2764,12 +2812,49 @@ class RentalOrderLine(Record):
     item = models.ForeignKey("web.RentalItem", on_delete=models.PROTECT, related_name="+")
     name_snapshot = models.CharField(max_length=150)
     quantity = models.PositiveIntegerField()
+    confirmed_quantity = models.PositiveIntegerField(null=True, blank=True)
+    returned_quantity = models.PositiveIntegerField(default=0)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["order", "item"], name="unique_rental_order_item"),
             models.CheckConstraint(condition=Q(quantity__gt=0), name="positive_rental_line"),
+            models.CheckConstraint(
+                condition=(Q(confirmed_quantity=None, returned_quantity=0)
+                           | Q(confirmed_quantity__isnull=False,
+                               confirmed_quantity__lte=F("quantity"),
+                               returned_quantity__lte=F("confirmed_quantity"))),
+                name="rental_line_quantities",
+            ),
         ]
+
+
+class RentalReturn(Record):
+    line = models.ForeignKey(RentalOrderLine, on_delete=models.PROTECT, related_name="returns")
+    quantity = models.PositiveIntegerField()
+    status = models.CharField(max_length=10, default="pending",
+                              choices=[("pending", "Pending"), ("confirmed", "Confirmed"), ("rejected", "Declined")])
+    reason = models.TextField(blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(quantity__gt=0), name="rental_return_positive"),
+            models.UniqueConstraint(fields=["line"], condition=Q(status="pending"),
+                                    name="one_pending_rental_return"),
+            models.CheckConstraint(
+                condition=Q(status="pending", reviewed_at=None, reviewed_by=None)
+                | Q(status__in=["confirmed", "rejected"], reviewed_at__isnull=False, reviewed_by__isnull=False),
+                name="rental_return_review_actor",
+            ),
+            models.CheckConstraint(condition=~Q(status="rejected") | ~Q(reason=""),
+                                   name="rental_return_decline_reason"),
+        ]
+
+    def __str__(self):
+        return f"{self.line.name_snapshot} · {self.quantity} unit(s) · Return #{self.pk}"
 
 
 class QuoteEmailRequest(Record):

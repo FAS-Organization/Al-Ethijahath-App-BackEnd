@@ -10,7 +10,8 @@ from rest_framework.response import Response
 from customer.decisions import checked
 from customer.ledger import staff_region
 from customer.sharing import audit, value
-from .work_lifecycle import work_open
+from .work_lifecycle import lock_machine, work_open
+from .amc_eligibility import MESSAGE, eligible_dispatch
 from .models import EmployeeProfile, JobAssignment, JobEquipment, ServiceJob, ServiceUpdate
 
 
@@ -18,7 +19,8 @@ from .models import EmployeeProfile, JobAssignment, JobEquipment, ServiceJob, Se
 @permission_classes([IsAdminUser])
 @transaction.atomic
 def assign(request, pk, *, pending_assignment=None):
-    machine = get_object_or_404(JobEquipment.objects.select_for_update(), pk=pk)
+    get_object_or_404(JobEquipment, pk=pk)
+    machine = lock_machine(pk)
     job = machine.job
     staff_region(request.user, "web.assign_technician", job.region_id)
     if not work_open(machine):
@@ -26,6 +28,8 @@ def assign(request, pk, *, pending_assignment=None):
     purpose = value(
         serializers.ChoiceField(choices=["inspection", "repair"]), request.data, "purpose"
     )
+    if not eligible_dispatch(machine, purpose):
+        raise ValidationError(MESSAGE)
     tech = get_object_or_404(
         EmployeeProfile,
         pk=value(serializers.IntegerField(min_value=1), request.data, "technician_id"),
@@ -94,7 +98,7 @@ def assign(request, pk, *, pending_assignment=None):
 @transaction.atomic
 def respond(request, pk):
     target = get_object_or_404(JobAssignment, pk=pk)
-    machine = JobEquipment.objects.select_for_update().get(pk=target.job_equipment_id)
+    machine = lock_machine(target.job_equipment_id)
     row = JobAssignment.objects.select_for_update().get(pk=pk)
     staff_region(request.user, "web.respond_to_assignment", machine.job.region_id)
     if row.technician.user_id != request.user.pk:
@@ -108,6 +112,8 @@ def respond(request, pk):
         row.decline_reason = value(serializers.CharField(max_length=1500), request.data, "reason")
         row.ended_at = timezone.now()
     else:
+        if not eligible_dispatch(machine, row.purpose):
+            raise ValidationError(MESSAGE)
         machine.assigned_technician = row.technician
         machine.save(update_fields=["assigned_technician", "updated_at"])
         ServiceJob.objects.filter(pk=machine.job_id, status="enquiry").update(status="open")

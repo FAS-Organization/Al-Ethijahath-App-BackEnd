@@ -3,7 +3,6 @@ import tempfile
 from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO, StringIO
-from html.parser import HTMLParser
 from uuid import uuid4
 from unittest.mock import patch
 
@@ -37,58 +36,6 @@ def image():
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
 )
 class PortalTests(APITestCase):
-    def assert_admin_cell(self, response, field, text):
-        # Unfold adds layout classes to the same semantic table cells.
-        # Verify the column class and visible value, independent of styling.
-        class Cells(HTMLParser):
-            def __init__(self):
-                super().__init__()
-                self.current = None
-                self.values = []
-
-            def handle_starttag(self, tag, attrs):
-                if tag in ("td", "th") and f"field-{field}" in dict(attrs).get("class", "").split():
-                    self.current = []
-
-            def handle_data(self, data):
-                if self.current is not None:
-                    self.current.append(data)
-
-            def handle_endtag(self, tag):
-                if tag in ("td", "th") and self.current is not None:
-                    self.values.append(" ".join("".join(self.current).split()))
-                    self.current = None
-
-        self.assertEqual(response.status_code, 200)
-        parser = Cells()
-        parser.feed(response.content.decode(response.charset))
-        self.assertIn(text, parser.values)
-
-    def assert_admin_link(self, response, href, text):
-        class Links(HTMLParser):
-            def __init__(self):
-                super().__init__()
-                self.current = None
-                self.values = []
-
-            def handle_starttag(self, tag, attrs):
-                if tag == "a" and dict(attrs).get("href") == href:
-                    self.current = []
-
-            def handle_data(self, data):
-                if self.current is not None:
-                    self.current.append(data)
-
-            def handle_endtag(self, tag):
-                if tag == "a" and self.current is not None:
-                    self.values.append(" ".join("".join(self.current).split()))
-                    self.current = None
-
-        self.assertEqual(response.status_code, 200)
-        parser = Links()
-        parser.feed(response.content.decode(response.charset))
-        self.assertIn(text, parser.values)
-
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -125,6 +72,8 @@ class PortalTests(APITestCase):
             company=self.co, current_site=active_site, equipment_type=self.e.equipment_type,
         )
         open_job = self.job()
+        open_job.site = active_site
+        open_job.save(update_fields=["site"])
         for obj, parent, child, saved, available in (
             (job, "company", "site", self.site, active_site),
             (self.e, "company", "current_site", self.site, active_site),
@@ -415,7 +364,7 @@ class PortalTests(APITestCase):
         )
         add = reverse("admin:web_servicejob_add")
         page = browser.get(add, {"choice_company": self.co.pk, "choice_site": retired_site.pk})
-        self.assertContains(page, 'data-depends-on="company"')
+        self.assertContains(page, 'data-depends-on="company job_type requested_date"')
         form = page.context["adminform"].form
         self.assertSetEqual(set(form.fields["site"].queryset), {self.site})
         self.assertFalse(form.fields["region"].queryset.exists())
@@ -713,8 +662,7 @@ class PortalTests(APITestCase):
         browser = Client()
         browser.force_login(self.staff)
         page = browser.get(reverse("admin:web_serviceupdate_changelist"))
-        self.assert_admin_link(page, f"/admin/web/serviceupdate/{update.pk}/change/", f"#{update.pk}")
-        self.assert_admin_cell(page, "update", f"#{update.pk}")
+        self.assertContains(page, f'class="field-update"><a href="/admin/web/serviceupdate/{update.pk}/change/">#{update.pk}</a>')
         for heading in ("Job equipment", "Status", "Company", "Job site", "Equipment", "Update time"):
             self.assertContains(page, heading)
         context = f"{self.co.name} · {self.site.name} · {self.e}"
@@ -736,7 +684,7 @@ class PortalTests(APITestCase):
                 prefix = f"admin:web_{obj._meta.model_name}"
                 page = browser.get(reverse(prefix + "_changelist"))
                 url = reverse(prefix + "_change", args=[obj.pk])
-                self.assert_admin_link(page, f"{url}", f"{label}")
+                self.assertContains(page, f'<a href="{url}">{label}</a>')
                 self.assertNotContains(page, staff_label(obj))
                 self.assertContains(page, self.co.name)
                 for field in fields:
@@ -754,7 +702,7 @@ class PortalTests(APITestCase):
         self.assertContains(page, f"Job {machine.job_id} · {place}")
         page = browser.get(reverse("admin:web_servicejob_changelist"))
         job_url = reverse("admin:web_servicejob_change", args=[machine.job_id])
-        self.assert_admin_link(page, f"{job_url}", f"Job {machine.job_id}")
+        self.assertContains(page, f'<a href="{job_url}">Job {machine.job_id}</a>')
         self.assertNotContains(page, staff_label(machine.job))
         for field in ("company", "job_site", "job_equipment"):
             self.assertContains(page, f"field-{field}")
@@ -810,7 +758,7 @@ class PortalTests(APITestCase):
         page = browser.get(reverse("admin:web_reschedulerequest_changelist"))
         from web.admin_labels import staff_label
         request_url = reverse("admin:web_reschedulerequest_change", args=[reschedule.pk])
-        self.assert_admin_link(page, f"{request_url}", f"#{reschedule.pk}")
+        self.assertContains(page, f'<a href="{request_url}">#{reschedule.pk}</a>')
         self.assertNotContains(page, staff_label(reschedule))
         for field, value in (
             ("job_equipment", machine.reference), ("company", self.co.name),
@@ -823,7 +771,7 @@ class PortalTests(APITestCase):
 
         machine_page = browser.get(reverse("admin:web_jobequipment_changelist"))
         machine_url = reverse("admin:web_jobequipment_change", args=[machine.pk])
-        self.assert_admin_link(machine_page, f"{machine_url}", f"{machine.reference}")
+        self.assertContains(machine_page, f'<a href="{machine_url}">{machine.reference}</a>')
         self.assertNotContains(machine_page, staff_label(machine))
         for field in ("job_company", "job_site", "equipment", "technician_assignments"):
             self.assertContains(machine_page, f'field-{field}')
@@ -992,11 +940,11 @@ class PortalTests(APITestCase):
         record = reverse("admin:web_inspectionreport_change", args=[report.pk])
         browser = Client()
         browser.force_login(self.staff)
-        self.assert_admin_link(browser.get(action), f"{record}", f"Back to record")
+        self.assertContains(browser.get(action), f'<a href="{record}">Back to record</a>')
         page = browser.post(action, follow=True)
         pdf = report.pdfs.get()
         pdf_url = reverse("portal-staff-file", args=["pdf", pdf.pk, "file"])
-        self.assert_admin_link(page, f"{pdf_url}", f"Download PDF")
+        self.assertContains(page, f'<a href="{pdf_url}">Download PDF</a>')
         download = browser.get(pdf_url)
         self.assertEqual(download.status_code, 200)
         self.assertTrue(b"".join(download.streaming_content).startswith(b"%PDF-"))
@@ -1014,6 +962,34 @@ class PortalTests(APITestCase):
         self.assertContains(page, "Publish PDF completed.")
         self.assertNotContains(page, pdf_url)
         self.assertEqual(browser.get(pdf_url).status_code, 403)
+
+    @override_settings(PDF_BRANDED_LAYOUT=True)
+    def test_branded_pdf_uses_linked_equipment_for_admin_created_job(self):
+        from web.publication import publish, render_pdf
+
+        self.e.brand = "Toyota"
+        self.e.model_name = "8FD25"
+        self.e.customer_asset_number = "FL-001"
+        self.e.serial_number = "SER-123"
+        self.e.save()
+        report = self.report()
+        machine = report.job_equipment
+        self.assertEqual(machine.equipment_snapshot, {})
+        with patch("web.publication.render_pdf", wraps=render_pdf) as renderer:
+            pdf = publish(self.staff, "inspection", report.pk)
+        self.assertEqual(
+            renderer.call_args.kwargs["context"]["equipment"],
+            "Crane · Toyota · 8FD25 · FL-001 · S/N: SER-123",
+        )
+        with pdf.file.open("rb") as fp:
+            self.assertTrue(fp.read().startswith(b"%PDF-"))
+        machine.refresh_from_db()
+        self.assertEqual(machine.equipment_snapshot, {})
+        self.e.brand = "Changed later"
+        self.e.save(update_fields=["brand"])
+        with patch("web.publication.render_pdf", wraps=render_pdf) as renderer:
+            self.assertEqual(publish(self.staff, "inspection", report.pk).pk, pdf.pk)
+            renderer.assert_not_called()
 
     def test_admin_operation_renders_field_and_general_errors(self):
         invoice = self.invoice()
@@ -1098,8 +1074,8 @@ class PortalTests(APITestCase):
             page = browser.get(url)
             self.assertContains(page, "column-work_status")
             self.assertContains(page, "column-quotation_status")
-            self.assert_admin_cell(page, "work_status", "Scheduled")
-            self.assert_admin_cell(page, "quotation_status", "Approved")
+            self.assertContains(page, '<td class="field-work_status">Scheduled</td>', html=True)
+            self.assertContains(page, '<td class="field-quotation_status">Approved</td>', html=True)
             cl = page.context["cl"]
             self.assertEqual({row.pk: cl.model_admin.quotation_status(row) for row in cl.result_list}, {
                 approved.pk: "Approved", sent.pk: "Sent", expired.pk: "Expired",
@@ -1126,15 +1102,15 @@ class PortalTests(APITestCase):
         browser.force_login(self.staff)
         page = browser.get(reverse("admin:web_jobassignment_changelist"))
         url = reverse("admin:web_jobassignment_change", args=[assignment.pk])
-        self.assert_admin_link(page, f"{url}", f"#{assignment.pk}")
+        self.assertContains(page, f'<a href="{url}">#{assignment.pk}</a>')
         for field in ("job_equipment", "company", "job_site", "equipment", "technician", "purpose"):
             self.assertContains(page, f'field-{field}')
         for value in (machine.reference, self.co.name, self.site.name, str(self.e), str(tech)):
             self.assertContains(page, value)
         self.assertContains(page, "Work status")
         self.assertContains(page, "Assignment status")
-        self.assert_admin_cell(page, "work_status", "Completed")
-        self.assert_admin_cell(page, "assignment_status", "Accepted")
+        self.assertContains(page, '<td class="field-work_status">Completed</td>', html=True)
+        self.assertContains(page, '<td class="field-assignment_status">Accepted</td>', html=True)
         assignment.refresh_from_db()
         self.assertEqual(assignment.status, m.JobAssignment.Status.ACCEPTED)
 
@@ -1242,6 +1218,14 @@ class PortalTests(APITestCase):
         add = reverse("portal-workflow", args=["invoice-add-charges", invoice.pk])
         self.assertEqual(browser.post(add, {"charges": [brakes.pk, hydraulics.pk]}).status_code, 302)
         self.assertEqual(invoice.lines.count(), 2)
+        from web.staff_forms import task_available
+        self.assertFalse(task_available(self.staff, "invoice-add-charges", invoice))
+        empty = browser.get(add)
+        self.assertContains(empty, "No pending charges available to add.")
+        self.assertNotContains(empty, 'type="submit" class="default"')
+        self.assertContains(browser.post(add, {"charges": [brakes.pk]}),
+                            "No pending charges available to add.")
+        self.assertEqual(invoice.lines.count(), 2)
         brakes.refresh_from_db()
         line_id = brakes.invoice_line_id
         remove = reverse("portal-workflow", args=["invoice-remove-charges", invoice.pk])
@@ -1250,6 +1234,7 @@ class PortalTests(APITestCase):
         self.assertIsNone(brakes.invoice_line_id)
         self.assertFalse(m.InvoiceLine.objects.filter(pk=line_id).exists())
         self.assertEqual(invoice.lines.count(), 1)
+        self.assertTrue(task_available(self.staff, "invoice-add-charges", invoice))
         self.assertContains(browser.get(add), "Brake repair")
 
         discard = reverse("portal-workflow", args=["invoice-discard", invoice.pk])
@@ -1326,7 +1311,7 @@ class PortalTests(APITestCase):
         self.assertEqual(cl.model_admin.paid_amount(rows[partial.pk]), "30.00")
         self.assertEqual(cl.model_admin.credited_amount(rows[partial.pk]), "15.00")
         self.assertEqual(cl.model_admin.pending_amount(rows[partial.pk]), "55.00")
-        self.assert_admin_cell(page, "payment_status", "Partially paid")
+        self.assertContains(page, '<td class="field-payment_status">Partially paid</td>', html=True)
         for lookup, expected in (
             ({"payment_status": "unpaid"}, [unpaid]),
             ({"payment_status": "partially_paid"}, [partial, future]),
@@ -1945,7 +1930,7 @@ class PortalTests(APITestCase):
         m.RentalItem.objects.create(region=self.r, name="Empty", code="empty", available=0)
         m.RentalItem.objects.create(region=self.j, name="Lift", code="lift", available=4)
         self.assertEqual(
-            [x["id"] for x in self.client.get(C + "rentals/").data["items"]], ["drill"]
+            [x["id"] for x in self.client.get(C + "rentals/").data["items"]], ["drill", "empty"]
         )
         for code in ["empty", "lift"]:
             self.post(C + "rentals/", {"items": [{"id": code, "quantity": 1}]}, 400)
@@ -1956,7 +1941,7 @@ class PortalTests(APITestCase):
         item.refresh_from_db()
         self.assertEqual(item.available, 0)
         self.client.force_authenticate(self.owner)
-        self.assertEqual(self.client.get(C + "rentals/").data["items"], [])
+        self.assertEqual([row["available"] for row in self.client.get(C + "rentals/").data["items"]], [0, 0])
         self.client.force_authenticate(self.other)
         self.assertFalse(self.client.get(C + "rentals/").data["orders"])
 
@@ -4626,7 +4611,8 @@ class PortalTests(APITestCase):
         self.browser.force_login(self.manager.user)
         self.assertContains(self.browser.get(url), "Available now")
         m.RentalItem.objects.filter(pk=b.pk).update(available=1)
-        data = {"status": "confirmed", "reason": ""}
+        data = {"status": "confirmed", "reason": "",
+                **{f"confirmed_{line.pk}": "2" for line in m.RentalOrderLine.objects.filter(order_id=pk)}}
         self.assertContains(self.browser.post(url, data), "Requested 2, available 1")
         a.refresh_from_db()
         self.assertEqual(a.available, 3)
@@ -4637,6 +4623,100 @@ class PortalTests(APITestCase):
         a.refresh_from_db()
         b.refresh_from_db()
         self.assertEqual((a.available, b.available), (1, 0))
+
+    def test_rental_adjustment_and_independent_partial_returns(self):
+        self.inbox_fixture()
+        a = m.RentalItem.objects.create(region=self.r, name="Generator", code="gen", available=3)
+        b = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=2)
+        pk = self.rental_request((a, 3), (b, 2))
+        order = m.RentalOrder.objects.get(pk=pk)
+        first, second = order.items.order_by("item_id")
+        m.RentalItem.objects.filter(pk=a.pk).update(available=2)
+        url = reverse("portal-workflow", args=["rental-review", pk])
+        self.browser.force_login(self.manager.user)
+        self.assertContains(self.browser.get(url), f'confirmed_{first.pk}')
+        payload = {"status": "confirmed", "reason": "",
+                   f"confirmed_{first.pk}": 2, f"confirmed_{second.pk}": 2}
+        self.assertEqual(self.browser.post(url, payload).status_code, 302)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual((first.quantity, first.confirmed_quantity, second.confirmed_quantity), (3, 2, 2))
+        self.assertEqual((a.available, b.available), (0, 0))
+        return_url = C + f"rentals/{pk}/return/"
+        self.client.force_authenticate(self.owner)
+        self.post(return_url, {"line_id": first.pk, "quantity": 3}, 400)
+        self.post(return_url, {"line_id": first.pk, "quantity": 1}, 201)
+        self.post(return_url, {"line_id": first.pk, "quantity": 1}, 400)
+        self.post(return_url, {"line_id": second.pk, "quantity": 2}, 201)
+        a.refresh_from_db()
+        self.assertEqual(a.available, 0)
+        review_url = reverse("portal-workflow", args=["rental-return", pk])
+        self.assertContains(self.browser.get(review_url), "Pending return")
+        first_return = first.returns.get()
+        second_return = second.returns.get()
+        for row in (first_return, second_return):
+            self.assertEqual(self.browser.post(review_url, {"return_id": row.pk, "status": "confirmed"}).status_code, 302)
+        a.refresh_from_db()
+        b.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual((a.available, b.available, order.status), (1, 2, "confirmed"))
+        self.post(return_url, {"line_id": first.pk, "quantity": 1}, 201)
+        final_return = first.returns.get(status="pending")
+        self.assertEqual(self.browser.post(review_url, {"return_id": final_return.pk, "status": "confirmed"}).status_code, 302)
+        order.refresh_from_db()
+        self.assertEqual(order.status, "completed")
+        self.assertIsNotNone(order.completed_at)
+        self.assertEqual(self.browser.post(review_url, {"return_id": final_return.pk, "status": "confirmed"}).status_code, 403)
+        a.refresh_from_db()
+        self.assertEqual(a.available, 2)
+        self.client.force_authenticate(self.other)
+        self.post(return_url, {"line_id": first.pk, "quantity": 1}, 404)
+
+    def test_rental_zero_line_and_declined_return_do_not_change_stock(self):
+        a = m.RentalItem.objects.create(region=self.r, name="Generator", code="gen", available=2)
+        b = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill", available=2)
+        pk = self.rental_request((a, 2), (b, 2))
+        one, two = m.RentalOrderLine.objects.filter(order_id=pk).order_by("item_id")
+        self.client.force_authenticate(self.staff)
+        path = S + f"rentals/{pk}/review/"
+        self.post(path, {"status": "confirmed", "confirmed_quantities": {str(one.pk): 0, str(two.pk): 0}}, 400)
+        self.post(path, {"status": "confirmed", "confirmed_quantities": {str(one.pk): 3, str(two.pk): 0}}, 400)
+        self.post(path, {"status": "confirmed", "confirmed_quantities": {str(one.pk): 1, str(two.pk): 0}})
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual((a.available, b.available), (1, 2))
+        self.client.force_authenticate(self.owner)
+        return_url = C + f"rentals/{pk}/return/"
+        self.post(return_url, {"line_id": two.pk, "quantity": 1}, 400)
+        self.post(return_url, {"line_id": one.pk, "quantity": 1}, 201)
+        row = one.returns.get()
+        browser = Client()
+        browser.force_login(self.staff)
+        review_url = reverse("portal-workflow", args=["rental-return", pk])
+        self.assertEqual(browser.post(review_url, {"return_id": row.pk, "status": "rejected",
+                                                   "reason": "Not yet received"}).status_code, 302)
+        a.refresh_from_db()
+        one.refresh_from_db()
+        self.assertEqual((a.available, one.returned_quantity), (1, 0))
+        page = browser.get(reverse("admin:web_rentalorder_change", args=[pk]))
+        self.assertContains(page, "Rental items and return history")
+        self.assertContains(page, "Not yet received")
+        self.post(return_url, {"line_id": one.pk, "quantity": 1}, 201)
+
+    def test_rental_images_are_region_scoped(self):
+        item = m.RentalItem.objects.create(region=self.r, code="img", name="Image",
+                                           available=0, image=image())
+        rows = self.client.get(C + "rentals/").data["items"]
+        self.assertEqual(rows[0]["image_id"], item.pk)
+        url = C + f"rentals/images/{item.pk}/"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "image/png")
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"\x89PNG\r\n\x1a\n"))
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_rental_stock_stale_catalog_form_and_manual_restock(self):
         item = m.RentalItem.objects.create(region=self.r, name="Drill", code="drill",
@@ -4886,6 +4966,19 @@ class PortalTests(APITestCase):
         self.assertEqual([(d["id"],d["version"],d["status"]) for d in links],
                          [(docs[1].pk,1,"rejected"),(docs[3].pk,2,"approved")])
         self.assertEqual(m.GeneratedDocument.objects.filter(quotation__in=[first,second]).count(),4)
+        from customer.documents import archive
+        # Repeated publications should not inflate the history count. A later
+        # stale sent snapshot must not displace the approved decision PDF.
+        m.GeneratedDocument.objects.create(
+            quotation=second, template=template, document_number=second.number,
+            visibility="customer", status="ready", published_at=timezone.now(),
+            file="stale.pdf", data_snapshot={"source_status": "sent"},
+        )
+        library = [row for row in archive(self.co) if row["type"] == "quotation"]
+        self.assertEqual({(row["id"], row["previous_version"], row["source_status"]) for row in library},
+                         {(f"pdf-{docs[1].pk}", True, "rejected"),
+                          (f"pdf-{docs[3].pk}", False, "approved")})
+        self.assertEqual(m.GeneratedDocument.objects.filter(quotation__in=[first,second]).count(),5)
         rows = {q["id"]: q for q in self.client.get(C+"maintenance/").data["quotations"]}
         self.assertFalse(rows[first.pk]["is_current"])
         self.assertTrue(rows[second.pk]["is_current"])
@@ -4915,8 +5008,8 @@ class PortalTests(APITestCase):
 
         def assert_links(inspection_label, repair_label):
             page = browser.get(url)
-            self.assert_admin_link(page, f"{inspection}", f"{inspection_label} (Inspection)")
-            self.assert_admin_link(page, f"{repair}", f"{repair_label} (Repair / maintenance)")
+            self.assertContains(page, f'<a href="{inspection}">{inspection_label} (Inspection)</a>', html=True)
+            self.assertContains(page, f'<a href="{repair}">{repair_label} (Repair / maintenance)</a>', html=True)
 
         assert_links("Reassign technician", "Assign technician")
         self.assertEqual(browser.get(inspection).context["form"].initial["purpose"], "inspection")
@@ -4934,7 +5027,7 @@ class PortalTests(APITestCase):
 
         self.assignment.status = "completed"
         self.assignment.save(update_fields=["status"])
-        self.assert_admin_link(browser.get(url), f"{base}", f"Assign technician")
+        self.assertContains(browser.get(url), f'<a href="{base}">Assign technician</a>', html=True)
         # Finished inspection must not block a first repair assignment.
         m.JobAssignment.objects.create(
             job_equipment=machine, purpose="repair", technician=self.t2, assigned_by=self.manager.user,
@@ -5047,7 +5140,7 @@ class PortalTests(APITestCase):
             self.assertEqual(list(page.context["cl"].result_list), [self.site])
         page = browser.get(reverse("admin:web_equipment_changelist"))
         self.assertContains(page, "Current site")
-        self.assert_admin_cell(page, "site_name", "North Warehouse")
+        self.assertContains(page, '<td class="field-site_name">North Warehouse</td>', html=True)
 
     def test_admin_usability_invoice_formatting_due_date_and_line_precision(self):
         from django.contrib.admin.utils import lookup_field
@@ -5082,7 +5175,7 @@ class PortalTests(APITestCase):
         browser.force_login(self.staff)
         page = browser.get(reverse("admin:web_invoice_changelist"))
         self.assertContains(page, "Due date")
-        self.assert_admin_cell(page, "total", "1,234.50")
+        self.assertContains(page, '<td class="field-total">1,234.50</td>', html=True)
         self.assertContains(page, "<strong>Overdue</strong>", html=True, count=1)
         cl = page.context["cl"]
         rows = {row.pk: row for row in cl.result_list}

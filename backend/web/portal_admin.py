@@ -2,10 +2,8 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django import forms
-from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.auth.models import Group
-from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import (
     BooleanField, Case, CharField, DecimalField, Exists, F, Max, OuterRef, Prefetch,
@@ -18,6 +16,7 @@ from django.utils.html import format_html, format_html_join
 
 from . import models as m, visit_attendance
 from . import work_lifecycle as lifecycle
+from . import invoice_sources as sources
 from .appointment_schedule import (
     ACTIVE_APPOINTMENT_STATUSES,
     OPEN_RESCHEDULE_STATUSES,
@@ -30,13 +29,6 @@ from .admin_columns import LIST_COLUMNS, amc_reference, format_money
 from .admin_fields import UTCDateTimeAdminMixin
 from .admin_labels import ADMIN_LABELS, staff_label
 from .related_choices import DEPENDENCIES, dependent_form
-
-
-if settings.STAFF_UNFOLD_ENABLED:
-    from unfold.admin import ModelAdmin as StaffModelAdmin, checkbox as staff_checkbox
-    from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
-else:
-    StaffModelAdmin = admin.ModelAdmin
 
 
 # Paths lead from an operational record to its single regional account.
@@ -192,18 +184,8 @@ class SuperuserManagement:
         return request.user.is_superuser
 
 
-class ScopedAdmin(UTCDateTimeAdminMixin, StaffModelAdmin):
+class ScopedAdmin(UTCDateTimeAdminMixin, admin.ModelAdmin):
     job_reference_fields = ()
-
-    if settings.STAFF_UNFOLD_ENABLED:
-        @admin.display(description=StaffModelAdmin.action_checkbox.short_description)
-        def action_checkbox(self, obj):
-            # Preserve the record-specific accessible labels of Django admin.
-            return staff_checkbox.render(
-                ACTION_CHECKBOX_NAME, str(obj.pk),
-                attrs={"aria-label": f"Select this object for an action - {obj}"},
-            )
-
     upload_labels = {
         (m.Equipment, "photo"): "Equipment photo",
         (m.AMCContract, "contract_file"): "AMC contract file",
@@ -212,12 +194,6 @@ class ScopedAdmin(UTCDateTimeAdminMixin, StaffModelAdmin):
 
     def formfield_for_dbfield(self, db_field, request, **kwargs):
         field = super().formfield_for_dbfield(db_field, request, **kwargs)
-        if settings.STAFF_UNFOLD_ENABLED and field is not None and isinstance(
-            field.widget, RelatedFieldWidgetWrapper
-        ):
-            # Existing dependent-choice and completion-source scripts expect
-            # these related links in the same wrapper as the select.
-            field.widget.template_name = "admin/widgets/related_widget_wrapper.html"
         label = self.upload_labels.get((self.model, db_field.name))
         if label and field is not None:
             # Keep the fieldset legend and Django's existing file/clear controls.
@@ -820,11 +796,22 @@ class InvoiceOverdueFilter(admin.SimpleListFilter):
         return queryset
 
 
+class InvoiceHeaderForm(forms.ModelForm):
+    def clean(self):
+        cleaned = super().clean()
+        if self.instance.pk:
+            m.Invoice.objects.select_for_update().get(pk=self.instance.pk)
+        return cleaned
+
+
 class InvoiceAdmin(CommercialAdmin):
+    form = InvoiceHeaderForm
     search_fields = ("number", "company__name", "job__id__exact")
     list_filter = ("status", InvoicePaymentStatusFilter, InvoiceOverdueFilter)
 
     tasks = (
+        ("invoice-import-quotation", "Import approved quotation lines"),
+        ("invoice-remove-quotation", "Remove imported quotation lines"),
         ("invoice-add-charges", "Add from pending charge"),
         ("invoice-remove-charges", "Remove pending charge lines"),
         ("invoice-discard", "Discard draft invoice"),
@@ -834,6 +821,48 @@ class InvoiceAdmin(CommercialAdmin):
         ("invoice-credit", "Issue credit note"),
         ("invoice-void", "Void invoice"),
     )
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj and obj.status == "draft" and (
+            request.user.has_perm("web.view_invoiceline") or request.user.has_perm("web.change_invoiceline")
+        ):
+            return (*fields, "draft_review")
+        return fields
+
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if obj and obj.status == "draft" and "draft_review" in fields:
+            # Stored amounts are finalised only when issuing. Show the live
+            # draft review, rather than misleading zero-valued header amounts.
+            return [field for field in fields if field not in ("subtotal", "discount", "tax_amount", "total")]
+        return fields
+
+    @admin.display(description="Draft invoice review")
+    def draft_review(self, obj):
+        lines = list(obj.lines.select_related("quotation_line__quotation", "job_equipment"))
+        if not lines:
+            return "No invoice lines added yet."
+        details = format_html_join(
+            "", '<li><a href="{}">{}</a> · {} · {} · {} × {} = {}</li>',
+            ((reverse("admin:web_invoiceline_change", args=[line.pk]), line.description,
+              line.job_equipment.reference if line.job_equipment_id else "Job-level charge",
+              line.quotation_line.quotation if line.quotation_line_id else "Manual / pending charge",
+              line.quantity, format_money(line.unit_price), format_money(line.line_total))
+             for line in lines),
+        )
+        try:
+            discount, tax, manual = sources.source_amounts(lines)
+        except ValidationError as exc:
+            return format_html("<ul>{}</ul><p>{}</p>", details, " ".join(exc.messages))
+        subtotal = sum((line.line_total for line in lines), Decimal("0"))
+        return format_html(
+            "<ul>{}</ul><p>Subtotal: {} {} · Approved discount: {} · Approved tax: {}"
+            " · Draft total: {}<br>Non-quotation subtotal: {}. Any additional"
+            " discount/tax for non-quotation lines is entered at issue.</p>",
+            details, obj.currency, format_money(subtotal), format_money(discount),
+            format_money(tax), format_money(subtotal - discount + tax), format_money(manual),
+        )
 
     def get_queryset(self, request):
         rows = super().get_queryset(request)
@@ -1092,18 +1121,86 @@ class QuotationLineAdmin(CommercialLineAdmin):
     ordering = ("quotation_id", "display_order", "pk")
 
 
+class InvoiceSourceSelect(forms.Select):
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(name, value, label, selected, index, subindex=subindex, attrs=attrs)
+        if value:
+            for key, val in sources.source_values(value.instance).items():
+                if key != "job_equipment_id":
+                    option["attrs"]["data-source-" + key.replace("_", "-")] = str(val)
+        return option
+
+
+class InvoiceEntryForm(CommercialLineForm):
+    class Media:
+        js = ("web/invoice-source.js",)
+
+    def clean(self):
+        cleaned = super().clean()
+        parent = cleaned.get("invoice") if "invoice" in self.fields else (
+            self.instance.invoice if self.instance.invoice_id else None
+        )
+        if parent is None:
+            return cleaned
+        original = m.InvoiceLine.objects.filter(pk=self.instance.pk).first() if self.instance.pk else None
+        ids = {parent.pk}
+        if original:
+            ids.add(original.invoice_id)
+        # Admin POST forms are in a transaction. Acquire the same locks before
+        # model validation so concurrent duplicate attempts give form errors.
+        parents = list(m.Invoice.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+        if len(parents) != len(ids) or any(row.status != "draft" for row in parents):
+            raise ValidationError("Only draft invoices accept line changes.")
+        if original and m.InvoiceLine.objects.filter(pk=original.pk).exclude(
+            invoice_id=original.invoice_id,
+        ).exists():
+            raise ValidationError("The invoice line changed. Reload before saving.")
+        selected = cleaned.get("quotation_line")
+        if selected:
+            sources.lock_sources([selected.pk])
+            sources.allocate_quote(selected.quotation)
+        elif original and original.quotation_line_id:
+            sources.lock_sources([original.quotation_line_id])
+        return cleaned
+
+
 class InvoiceLineAdmin(CommercialLineAdmin):
+    form = InvoiceEntryForm
     list_filter = (("invoice", CommercialDocumentFilter),)
     ordering = ("invoice_id", "display_order", "pk")
 
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "quotation_line":
+            rows = m.QuotationLine.objects.select_related("quotation__job_equipment__equipment")
+            kwargs["queryset"] = rows if sources.can_read_sources(request.user) else rows.none()
+            kwargs["widget"] = InvoiceSourceSelect
+        field = super().formfield_for_foreignkey(db_field, request, **kwargs)
+        if db_field.name == "quotation_line":
+            field.label_from_instance = sources.source_label
+            field.help_text = "Optional. Select an available approved line to copy its full quantity and price. Leave blank for manual charges."
+        return field
+
     def get_readonly_fields(self, request, obj=None):
         fields = super().get_readonly_fields(request, obj)
+        if obj and obj.quotation_line_id:
+            return (*fields, "invoice", "job_equipment", "quotation_line", "category",
+                    "description", "quantity", "unit_price", "line_total")
         if obj and hasattr(obj, "pendingservicecharge"):
             return (
                 *fields, "invoice", "job_equipment", "quotation_line",
                 "quantity", "unit_price", "line_total",
             )
         return fields
+
+    def parent_ids(self, obj, parent_id, change):
+        ids = super().parent_ids(obj, parent_id, change)
+        if change:
+            ids.add(m.InvoiceLine.objects.values_list("invoice_id", flat=True).get(pk=obj.pk))
+        return ids
+
+    def delete_model(self, request, obj):
+        self.lock_draft_parents(m.Invoice, self.parent_ids(obj, obj.invoice_id, change=True))
+        super().delete_model(request, obj)
 
 
 class RentalStockForm(forms.ModelForm):
@@ -1114,13 +1211,20 @@ class RentalStockForm(forms.ModelForm):
         fields = "__all__"
         help_texts = {
             "available": "Units available now. Confirmation deducts stock automatically. "
-                         "Add returned units here once they are ready to rent again.",
+                         "Confirmed returns restore stock automatically.",
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.instance.pk:
             self.initial["original_available"] = self.instance.available
+
+    def clean_image(self):
+        image = self.cleaned_data.get("image")
+        if image and hasattr(image, "image"):
+            if image.size > 5 * 1024 * 1024 or image.image.format not in ("JPEG", "PNG", "WEBP"):
+                raise ValidationError("Upload a JPEG, PNG or WebP image, up to 5 MB.")
+        return image
 
     def clean(self):
         cleaned = super().clean()
@@ -1135,7 +1239,7 @@ class RentalStockForm(forms.ModelForm):
 
 class RentalItemAdmin(ScopedAdmin):
     form = RentalStockForm
-    fields = ("region", "name", "code", "category", "description", "icon", "available",
+    fields = ("region", "name", "code", "category", "description", "image", "available",
               "original_available", "is_active")
     list_display = ("name", "region", "category", "available", "is_active")
     list_filter = ("region", "is_active")
@@ -1157,8 +1261,27 @@ class ReadOnlyOperations(WorkflowAdmin, ReadOnlyAdmin):
 
 
 class RentalOrderAdmin(ReadOnlyOperations):
-    tasks = (("rental-review", "Record phone confirmation"),)
-    list_display = ("id", "region", "company", "status", "created_at", "staff_actions")
+    tasks = (("rental-review", "Record phone confirmation"),
+             ("rental-return", "Review rental return"))
+    list_display = ("id", "region", "company", "status", "created_at", "completed_at", "staff_actions")
+
+    def get_readonly_fields(self, request, obj=None):
+        return (*super().get_readonly_fields(request, obj), "rental_item_history")
+
+    @admin.display(description="Rental items and return history")
+    def rental_item_history(self, obj):
+        rows = obj.items.prefetch_related("returns").order_by("pk")
+        return format_html_join(
+            "", "<p><strong>{}</strong> · Requested: {} · Confirmed: {} · Returned: {}</p><ul>{}</ul>",
+            ((line.name_snapshot, line.quantity,
+              line.confirmed_quantity if line.confirmed_quantity is not None else "Not confirmed",
+              line.returned_quantity,
+              format_html_join("", "<li>Return #{} · {} unit(s) · {} · {}{}</li>",
+                ((r.pk, r.quantity, r.get_status_display(),
+                  r.reviewed_at or r.created_at, f" · {r.reason}" if r.reason else "")
+                 for r in line.returns.all())))
+             for line in rows),
+        )
 
 
 class RescheduleAdmin(ReadOnlyOperations):
@@ -1197,6 +1320,10 @@ class WorkStatusForm(forms.ModelForm):
                 job = m.ServiceJob.objects.select_for_update().get(pk=job.pk)
                 if job.status in lifecycle.TERMINAL_JOBS:
                     self.add_error("job", "Choose an open job for new equipment.")
+                else:
+                    cleaned["job"] = job
+            elif job and current:
+                cleaned["job"] = current.job
             if current and target == "cancelled" and current.status != "cancelled":
                 lifecycle.check_departures(m.JobEquipment.objects.filter(pk=current.pk))
                 self.cancelling = True
@@ -1233,6 +1360,13 @@ class WorkCancellationAdmin:
 
 class ServiceJobAdmin(WorkCancellationAdmin, ScopedAdmin):
     form = WorkStatusForm
+
+    def get_fields(self, request, obj=None):
+        fields = list(super().get_fields(request, obj))
+        if "job_type" in fields:
+            fields.remove("job_type")
+            fields.insert(0, "job_type")
+        return fields
     search_fields = ("id__exact", "company__name", "site__name", "description")
     list_filter = ("status", "job_type")
 
@@ -1338,11 +1472,6 @@ class MachineAdmin(WorkCancellationAdmin, WorkflowAdmin):
                 action, visit,
             )
 
-    @admin.display(description="Workspace")
-    def workspace_link(self, obj):
-        return format_html('<a href="{}">Open workspace</a>',
-                           reverse("staff-service-workspace", args=[obj.pk]))
-
     def get_form(self, request, obj=None, change=False, **kwargs):
         form = super().get_form(request, obj, change=change, **kwargs)
         coverage_field = form.base_fields.get("amc_coverage")
@@ -1415,9 +1544,7 @@ class MachineAdmin(WorkCancellationAdmin, WorkflowAdmin):
     def get_list_display(self, request):
         columns = super().get_list_display(request)
         if not self.can_view_quotation_status(request):
-            columns = tuple(field for field in columns if field != "quotation_status")
-        if settings.STAFF_UNFOLD_ENABLED:
-            columns = (*columns, "workspace_link")
+            return tuple(field for field in columns if field != "quotation_status")
         return columns
 
     @admin.display(description="Job type", ordering="job__job_type")
@@ -1558,7 +1685,7 @@ class ReturnedReportAdmin(WorkflowAdmin):
         return False
 
 
-class GroupAdmin(SuperuserManagement, StaffModelAdmin):
+class GroupAdmin(SuperuserManagement, admin.ModelAdmin):
     filter_horizontal = ("permissions",)
     search_fields = ("name",)
 
@@ -1568,11 +1695,36 @@ class AMCCoverageAdmin(ScopedAdmin):
         "internal_reference",
         "contract_number",
         "equipment",
+        "company_name",
+        "current_site",
         "start_date",
         "end_date",
         "is_active",
+        "eligible_today",
     )
-    list_select_related = ("contract", "equipment")
+    list_select_related = ("contract__company", "equipment__current_site", "equipment__equipment_type")
+    search_fields = ("internal_reference", "contract__contract_number", "contract__company__name",
+                     "equipment__serial_number", "equipment__customer_asset_number",
+                     "equipment__current_site__name")
+    list_filter = ("is_active", "contract__status")
+
+    def get_queryset(self, request):
+        from .amc_eligibility import coverage_rows
+        return super().get_queryset(request).annotate(
+            currently_eligible=Exists(coverage_rows().filter(pk=OuterRef("pk")))
+        )
+
+    @admin.display(description="Company", ordering="contract__company__name")
+    def company_name(self, obj):
+        return obj.contract.company.name
+
+    @admin.display(description="Current site", ordering="equipment__current_site__name")
+    def current_site(self, obj):
+        return obj.equipment.current_site.name
+
+    @admin.display(description="Eligible today", boolean=True, ordering="currently_eligible")
+    def eligible_today(self, obj):
+        return obj.currently_eligible
 
     @admin.display(description="Contract", ordering="contract__contract_number")
     def contract_number(self, obj):
@@ -1782,7 +1934,7 @@ class RegionAdmin(ScopedAdmin):
 
 ADMIN_CLASSES = {
     m.Region: RegionAdmin,
-    m.EquipmentType: StaffModelAdmin,
+    m.EquipmentType: admin.ModelAdmin,
     m.Equipment: EquipmentAdmin,
     m.CustomerSite: CustomerSiteAdmin,
     m.ServiceAppointment: AppointmentAdmin,

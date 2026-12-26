@@ -12,6 +12,7 @@ from web.appointment_schedule import (
     OPEN_RESCHEDULE_STATUSES as OPEN, duplicate_appointment_message, record_schedule_change,
 )
 from web.work_lifecycle import lock_machine, work_open
+from web.amc_eligibility import MESSAGE, eligible_date, eligible_visit
 from web.models import (
     AMCEquipmentCoverage,
     AMCMonthlySummary,
@@ -51,6 +52,7 @@ def can_accept(r):
         and r.alternative_date > timezone.localdate(timezone=ZoneInfo(v.job_equipment.job.region.timezone))
         and v.schedule_version == r.appointment_version
         and v.status in ("planned", "confirmed") and not v.actual_arrival and not v.actual_end
+        and eligible_date(v.job_equipment, r.alternative_date, v.purpose)
     )
 
 
@@ -351,6 +353,8 @@ def review(request, pk):
         date = value(serializers.DateField(), request.data, "date")
         if date <= timezone.localdate(timezone=tz):
             raise ValidationError("Choose a future date.")
+        if not eligible_date(machine, date, v.purpose):
+            raise ValidationError(MESSAGE)
         r.status, r.alternative_date, r.alternative_accepted_at = "alternative", date, None
     elif action == "confirm":
         if r.status == "alternative" and not r.alternative_accepted_at:
@@ -366,6 +370,8 @@ def review(request, pk):
             or v.status not in ("planned", "confirmed")
         ):
             raise ValidationError("Confirm an exact future time on the agreed date.")
+        if not eligible_visit(machine, start, end, purpose=v.purpose):
+            raise ValidationError(MESSAGE)
         conflict = duplicate_appointment_message(
             machine_id=v.job_equipment_id, technician_id=v.technician_id, purpose=v.purpose,
             status="confirmed", start=start, end=end, appointment_id=v.pk,

@@ -243,6 +243,7 @@ def equipment_for(c):
         {
             **equipment_item(e),
             **fields(e, "fuel_type", "capacity", "manufacture_year", "is_retired"),
+            "photo_url": file_url("equipment-photo", e.pk) if e.photo else None,
             "current_site": site(e.current_site) if e.current_site_id else None,
             "current_amc_coverages": coverages[e.pk],
             "service_records": history[e.pk],

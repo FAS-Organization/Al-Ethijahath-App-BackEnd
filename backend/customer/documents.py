@@ -65,7 +65,7 @@ def file_url(kind, pk):
 
 def archive(company):
     rows = []
-    for p in (
+    publications = list(
         pdfs(company)
         .select_related(
             "inspection_report__job_equipment__job__site", "completion_card__job_equipment__job__site",
@@ -74,8 +74,28 @@ def archive(company):
             "completion_card__job_equipment__equipment__equipment_type",
             "quotation__job_equipment__equipment__equipment_type",
         )
-        .order_by("-published_at")
-    ):
+        .order_by("-published_at", "-pk")
+    )
+    # Group quotation publications by source version, not by filename or status.
+    # Prefer the PDF of the current decision, then the newest publication.
+    # Other document types and all underlying files remain unchanged.
+    quotation_pdfs = {}
+    latest_version = {}
+    for p in publications:
+        if not p.quotation_id:
+            continue
+        quote = p.quotation
+        latest_version[quote.job_equipment_id] = max(
+            quote.version, latest_version.get(quote.job_equipment_id, 0),
+        )
+        matches = (p.data_snapshot or {}).get("source_status") == quote.status
+        previous = quotation_pdfs.get(quote.pk)
+        if previous is None or (matches and not previous[0]):
+            quotation_pdfs[quote.pk] = (matches, p.pk)
+
+    for p in publications:
+        if p.quotation_id and quotation_pdfs[p.quotation_id][1] != p.pk:
+            continue
         src = p.inspection_report or p.completion_card or p.quotation or p.invoice
         m = getattr(src, "job_equipment", None)
         job = m.job if m else src.job
@@ -87,7 +107,11 @@ def archive(company):
                 "number": p.document_number,
                 "title": p.template.get_document_type_display(),
                 "version": getattr(src, "version", 1),
-                "previous_version": src.status == "superseded",
+                "previous_version": (
+                    src.status == "superseded"
+                    or (p.quotation_id is not None
+                        and src.version < latest_version[src.job_equipment_id])
+                ),
                 "source_status": src.status,
                 "date": p.published_at,
                 "reference": m.reference if m else str(job.pk),
@@ -166,10 +190,41 @@ def documents(request):
     return Response({"company_name": c.name, "is_demo": False, "documents": archive(c)})
 
 
+def equipment_photo_response(equipment):
+    """Serve raster photos inline without exposing private storage paths."""
+    if not equipment.photo:
+        raise Http404
+    stream = None
+    try:
+        stream = equipment.photo.open("rb")
+        header = stream.read(12)
+        stream.seek(0)
+    except (FileNotFoundError, OSError) as exc:
+        if stream is not None:
+            stream.close()
+        raise Http404 from exc
+    content_type = (
+        "image/png" if header.startswith(b"\x89PNG\r\n\x1a\n")
+        else "image/jpeg" if header.startswith(b"\xff\xd8\xff")
+        else "image/webp" if header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+        else "image/gif" if header.startswith((b"GIF87a", b"GIF89a"))
+        else None
+    )
+    if not content_type:
+        stream.close()
+        raise Http404
+    response = FileResponse(stream, content_type=content_type, filename="equipment-photo")
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 @api_view(["GET"])
 @permission_classes([IsCustomer])
 def download(request, kind, pk):
     c = request.user.customer_company
+    if kind == "equipment-photo":
+        return equipment_photo_response(get_object_or_404(c.equipment.all(), pk=pk))
     if kind == "pdf":
         doc = get_object_or_404(pdfs(c), pk=pk)
         field, name = doc.file, doc.document_number + ".pdf"
