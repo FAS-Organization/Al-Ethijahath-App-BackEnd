@@ -1,0 +1,43 @@
+{% extends "finance/base.html" %}
+{% block finance_content %}
+<section class="finance-panel">
+<h2>{{ expense.get_status_display }} · {{ expense.currency }} {{ expense.amount }}</h2>
+<dl class="finance-facts">
+<dt>Employee</dt><dd>{{ expense.employee.employee_id }}</dd>
+<dt>Region</dt><dd>{{ expense.region.name }}</dd>
+<dt>Expense date</dt><dd>{{ expense.incurred_on }}</dd>
+<dt>Category</dt><dd>{{ expense.get_category_display }}</dd>
+<dt>Description</dt><dd>{{ expense.description|linebreaksbr }}</dd>
+<dt>Vehicle number</dt><dd>{{ expense.vehicle_number|default:"Not linked" }}</dd>
+<dt>Category detail</dt><dd>{{ expense.subcategory|default:"—" }}</dd><dt>Station or workshop</dt><dd>{{ expense.vendor|default:"—" }}</dd><dt>Litres / odometer</dt><dd>{{ expense.litres|default_if_none:"—" }} / {{ expense.odometer|default_if_none:"—" }}</dd><dt>Breakdown</dt><dd>{{ expense.breakdown|default:"—" }}</dd>
+<dt>Job equipment</dt><dd>{{ expense.job_equipment.reference|default:"Not linked" }}</dd>
+<dt>Funding</dt><dd>{{ expense.get_funding_display }}</dd>
+<dt>Payment method</dt><dd>{{ expense.get_payment_method_display }}</dd>
+<dt>Reference</dt><dd>{{ expense.reference|default:"Not supplied" }}</dd>
+<dt>Reimbursement</dt><dd>{{ reimbursement_status }} · {{ expense.currency }} {{ paid }}</dd>
+{% if expense.review_reason %}<dt>Review reason</dt><dd>{{ expense.review_reason }}</dd>{% endif %}
+</dl>
+{% if expense.missing_receipt_reason %}<p class="finance-warning"><strong>Missing receipt:</strong> {{ expense.missing_receipt_reason }}</p>{% endif %}
+<h3>Receipt evidence</h3>
+<ul>{% for item in receipts %}<li><a href="{% url 'finance:receipt' expense.pk item.pk %}">{{ item.original_name }} (preview)</a> · <a href="{% url 'finance:receipt' expense.pk item.pk %}?download=1">Download</a> · {% if item.current %}Current{% else %}Historical{% endif %}</li>{% empty %}<li>No receipt attached.</li>{% endfor %}</ul>
+{% if may_correct %}<a class="finance-action" href="{% url 'finance:correct' expense.pk %}">Correct and resubmit</a>{% endif %}
+{% if may_cancel %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="cancel"><button type="submit">Cancel this expense</button></form>{% endif %}
+</section>
+{% if may_review %}<section class="finance-panel finance-form"><h2>Review expense</h2>
+<p>Check the actual expense and supporting evidence. Approve only valid business expenditure. A missing receipt requires an explicit approval explanation.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="review">{{ review.as_p }}<button type="submit">Record decision</button></form>
+</section>{% endif %}
+{% if may_reimburse %}<section class="finance-panel finance-form"><h2>Record actual reimbursement</h2>
+<p>This does not transfer money and does not create another expense. Record payment only after it has taken place.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="reimburse">{{ reimburse.as_p }}<button type="submit">Record reimbursement</button></form>
+</section>{% endif %}
+<section class="finance-panel"><h2>Reimbursement history</h2>
+<div class="finance-table"><table><thead><tr><th>Date</th><th>Amount</th><th>Reference</th></tr></thead><tbody>
+{% for p in payments %}<tr><td>{{ p.paid_on }}</td><td>{{ expense.currency }} {{ p.amount }}</td><td>{{ p.reference }}</td></tr>
+{% empty %}<tr><td colspan="3">No reimbursements recorded.</td></tr>{% endfor %}</tbody></table></div>
+</section>
+<section class="finance-panel"><h2>Expense history</h2>
+<div class="finance-table"><table><thead><tr><th>Action</th><th>Date</th><th>Amount</th><th>Reason</th></tr></thead><tbody>
+{% for h in history %}<tr><td>{{ h.action|capfirst }}</td><td>{{ h.created_at }}</td><td>{{ h.snapshot.currency }} {{ h.snapshot.amount }}</td><td>{{ h.reason|default:"—" }}</td></tr>{% empty %}<tr><td colspan="4">No history.</td></tr>{% endfor %}</tbody></table></div>
+</section>
+{% endblock %}

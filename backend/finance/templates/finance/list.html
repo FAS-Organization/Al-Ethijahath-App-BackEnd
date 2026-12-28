@@ -1,0 +1,23 @@
+{% extends "finance/base.html" %}
+{% block finance_content %}
+<section class="finance-panel">
+<form method="get" class="finance-filter">
+<label for="status">Status</label><select id="status" name="status"><option value="all">All statuses</option>
+{% for key,label in states %}<option value="{{ key }}" {% if key == selected %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<button type="submit">Filter</button>
+</form>
+<div class="finance-table"><table>
+<thead><tr><th>Expense</th>{% if queue %}<th>Employee</th>{% endif %}<th>Category</th><th>Expense date</th><th>Region</th><th>Amount</th><th>Status</th></tr></thead>
+<tbody>{% for expense in pagination %}
+<tr><td><a href="{% url 'finance:detail' expense.pk %}">{{ expense }}</a></td>
+{% if queue %}<td>{{ expense.employee.employee_id }}</td>{% endif %}
+<td>{{ expense.get_category_display }}</td><td>{{ expense.incurred_on }}</td><td>{{ expense.region.name }}</td>
+<td>{{ expense.currency }} {{ expense.amount }}</td><td>{{ expense.get_status_display }}</td></tr>
+{% empty %}<tr><td colspan="7">No expenses match this filter.</td></tr>{% endfor %}</tbody></table></div>
+<div class="finance-pages">
+{% if pagination.has_previous %}<a href="?status={{ selected|default:'all' }}&amp;page={{ pagination.previous_page_number }}">Previous</a>{% endif %}
+Page {{ pagination.number }} of {{ pagination.paginator.num_pages }}
+{% if pagination.has_next %}<a href="?status={{ selected|default:'all' }}&amp;page={{ pagination.next_page_number }}">Next</a>{% endif %}
+</div>
+</section>
+{% endblock %}

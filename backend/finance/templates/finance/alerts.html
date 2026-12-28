@@ -1,0 +1,5 @@
+{% extends "finance/base.html" %}
+{% block finance_content %}
+<section class="finance-panel"><form method="post">{% csrf_token %}<button>Mark all as read</button></form>
+{% for x in alerts %}<p>{% if not x.read %}<strong>New · </strong>{% endif %}{{ x.created }} · {{ x.region }} · {{ x.text }}</p>{% empty %}No alerts yet.{% endfor %}</section>
+{% endblock %}

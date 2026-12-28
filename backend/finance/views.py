@@ -1,0 +1,291 @@
+from datetime import date
+from django import forms
+from django.contrib import admin, messages
+from django.core.exceptions import ValidationError, PermissionDenied
+from django.core.paginator import Paginator
+from django.db import IntegrityError
+from django.db.models import Q
+from django.http import FileResponse, Http404
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_http_methods
+from . import access, services
+from .forms import ClaimForm, ReviewForm, ReimbursementForm, region_today
+from .models import Expense, Receipt
+from web.models import Region
+from .reporting import overview_rows, regions_for
+
+
+def page(request, template, title, **context):
+    from .panel import alerts
+
+    context["unread_finance"] = alerts(request.user).filter(read=False).count()
+    return render(
+        request,
+        "finance/" + template,
+        {
+            **admin.site.each_context(request),
+            "title": title,
+            "finance_manager": access.is_manager(request.user),
+            "finance_submit": access.can_submit(request.user),
+            **context,
+        },
+    )
+
+
+class OverviewFilter(forms.Form):
+    start = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    end = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    region = forms.ModelChoiceField(
+        queryset=Region.objects.none(),
+        required=False,
+        empty_label="All permitted regions",
+    )
+
+    def __init__(self, *args, user, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["region"].queryset = regions_for(user)
+
+    def clean(self):
+        data = super().clean()
+        if data.get("start") and data.get("end"):
+            if data["end"] < data["start"]:
+                self.add_error("end", "End date must be on or after start date.")
+            elif data["end"] == date.max or (data["end"] - data["start"]).days > 3660:
+                self.add_error("end", "Select a reporting period of at most ten years.")
+        return data
+
+
+@require_GET
+def overview(request):
+    access.require_manager(request.user)
+    today = timezone.localdate()
+    data = request.GET or {"start": today.replace(day=1), "end": today}
+    form = OverviewFilter(data, user=request.user)
+    rows = []
+    if form.is_valid():
+        selected = form.cleaned_data["region"]
+        rows = overview_rows(
+            request.user,
+            form.cleaned_data["start"],
+            form.cleaned_data["end"],
+            selected.pk if selected else None,
+        )
+    count = (
+        access.manager_expenses(request.user)
+        .filter(status=Expense.Status.PENDING)
+        .count()
+    )
+    return page(
+        request,
+        "overview.html",
+        "Financial management",
+        form=form,
+        rows=rows,
+        pending_count=count,
+    )
+
+
+def list_expenses(request, rows, title, manager=False):
+    state = request.GET.get("status", Expense.Status.PENDING if manager else "")
+    if state in Expense.Status.values:
+        rows = rows.filter(status=state)
+    elif state:
+        state = ""
+    rows = rows.select_related("employee", "region", "job_equipment").order_by(
+        "-created_at", "-pk"
+    )
+    pagination = Paginator(rows, 25).get_page(request.GET.get("page"))
+    return page(
+        request,
+        "list.html",
+        title,
+        pagination=pagination,
+        states=Expense.Status.choices,
+        selected=state,
+        queue=manager,
+    )
+
+
+@require_GET
+def my_expenses(request):
+    return list_expenses(request, access.own_expenses(request.user), "My expenses")
+
+
+@require_GET
+def approvals(request):
+    return list_expenses(
+        request, access.manager_expenses(request.user), "Expense approvals", True
+    )
+
+
+@require_http_methods(["GET", "POST"])
+def new_expense(request):
+    access.require_submit(request.user)
+    form = ClaimForm(request.POST or None, request.FILES or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        try:
+            expense = services.persist_claim(request.user, form)
+        except ValidationError as exc:
+            form.add_error(None, "; ".join(exc.messages))
+        else:
+            messages.success(request, "Expense submitted for Manager review.")
+            return redirect("finance:detail", pk=expense.pk)
+    return page(
+        request,
+        "form.html",
+        "Submit expense",
+        form=form,
+        currency=request.user.employee.region.currency,
+    )
+
+
+@require_http_methods(["GET", "POST"])
+def correct(request, pk):
+    expense = get_object_or_404(access.own_expenses(request.user), pk=pk)
+    if (
+        expense.status != Expense.Status.CORRECTION
+        or expense.region_id != request.user.employee.region_id
+    ):
+        raise PermissionDenied()
+    form = ClaimForm(
+        request.POST or None,
+        request.FILES or None,
+        user=request.user,
+        instance=expense,
+        existing_receipt=expense.receipts.filter(current=True).exists(),
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            services.persist_claim(request.user, form, pk)
+        except ValidationError as exc:
+            form.add_error(None, "; ".join(exc.messages))
+        except Expense.DoesNotExist:
+            raise Http404
+        else:
+            messages.success(request, "Corrected expense resubmitted.")
+            return redirect("finance:detail", pk=pk)
+    return page(
+        request,
+        "form.html",
+        "Correct expense",
+        form=form,
+        currency=expense.currency,
+        correction=expense.review_reason,
+    )
+
+
+def visible_expense(request, pk):
+    if access.is_manager(request.user):
+        obj = access.manager_expenses(request.user).filter(pk=pk).first()
+        if obj:
+            return obj
+    if access.can_submit(request.user):
+        return get_object_or_404(access.own_expenses(request.user), pk=pk)
+    if access.is_manager(request.user):
+        raise Http404
+    raise PermissionDenied()
+
+
+@require_http_methods(["GET", "POST"])
+def detail(request, pk):
+    expense = visible_expense(request, pk)
+    manager = (
+        access.is_manager(request.user)
+        and access.manager_expenses(request.user).filter(pk=pk).exists()
+    )
+    owner = (
+        access.can_submit(request.user)
+        and expense.employee_id == request.user.employee.pk
+    )
+    review = ReviewForm()
+    reimburse = ReimbursementForm(initial={"paid_on": region_today(expense.region)})
+    if request.method == "POST":
+        action = request.POST.get("action")
+        try:
+            if action == "review" and manager:
+                review = ReviewForm(request.POST)
+                if review.is_valid():
+                    services.review_claim(request.user, pk, **review.cleaned_data)
+                    messages.success(request, "Review recorded.")
+                    return redirect("finance:detail", pk=pk)
+            elif action == "reimburse" and manager:
+                reimburse = ReimbursementForm(request.POST)
+                if reimburse.is_valid():
+                    services.record_reimbursement(
+                        request.user, pk, reimburse.cleaned_data
+                    )
+                    messages.success(
+                        request, "Reimbursement recorded, with no new expense."
+                    )
+                    return redirect("finance:detail", pk=pk)
+            elif action == "cancel" and owner:
+                services.cancel_claim(request.user, pk)
+                messages.success(request, "Expense cancelled.")
+                return redirect("finance:detail", pk=pk)
+            else:
+                raise PermissionDenied()
+        except (ValidationError, IntegrityError) as exc:
+            messages.error(
+                request,
+                (
+                    "; ".join(exc.messages)
+                    if isinstance(exc, ValidationError)
+                    else "This operation could not be recorded. Reload the claim and check payment references."
+                ),
+            )
+        except Expense.DoesNotExist:
+            raise Http404
+        expense.refresh_from_db()
+    paid = services.reimbursed(expense)
+    may_review = (
+        manager
+        and expense.status == Expense.Status.PENDING
+        and expense.employee.user_id != request.user.pk
+    )
+    may_reimburse = (
+        manager
+        and expense.status == Expense.Status.APPROVED
+        and expense.funding == Expense.Funding.PERSONAL
+        and paid < expense.amount
+    )
+    return page(
+        request,
+        "detail.html",
+        str(expense),
+        expense=expense,
+        review=review,
+        reimburse=reimburse,
+        paid=paid,
+        reimbursement_status=services.reimbursement_status(expense, paid),
+        may_review=may_review,
+        may_reimburse=may_reimburse,
+        may_correct=owner
+        and expense.status == Expense.Status.CORRECTION
+        and expense.region_id == request.user.employee.region_id,
+        may_cancel=owner
+        and expense.status in (Expense.Status.PENDING, Expense.Status.CORRECTION),
+        history=expense.events.select_related("actor"),
+        receipts=expense.receipts.order_by("-created_at"),
+        payments=expense.reimbursements.all(),
+    )
+
+
+@require_GET
+def receipt(request, pk, receipt_id):
+    expense = visible_expense(request, pk)
+    item = get_object_or_404(Receipt, expense=expense, pk=receipt_id)
+    try:
+        response = FileResponse(
+            item.file.open("rb"),
+            content_type=item.content_type,
+            as_attachment=item.content_type == "application/pdf"
+            or request.GET.get("download") == "1",
+            filename=item.original_name,
+        )
+    except (OSError, ValueError):
+        raise Http404
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response

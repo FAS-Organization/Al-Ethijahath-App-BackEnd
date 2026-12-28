@@ -1,0 +1,16 @@
+{% extends "finance/base.html" %}
+{% block finance_content %}
+<section class="finance-panel">
+{% if inbox %}
+<h2>Recent expense activity</h2>
+{% for e in events %}
+<p>{{ e.created_at }} · <a href="{% url 'finance:detail' e.expense_id %}">{{ e.expense }}</a> · {{ e.action }} · {{ e.reason }}
+{% if e.snapshot.missing_receipt_reason %} · Missing receipt{% endif %}</p>
+{% empty %}No activity yet.{% endfor %}
+{% else %}
+<h2>Select a region</h2>
+<p>Each statement uses one currency. Review the underlying records before relying on a total.</p>
+<div class="finance-grid">{% for r in regions %}<a class="finance-card" href="{% url 'finance:report' r.pk %}"><strong>{{ r.name }}</strong><span>{{ r.currency }} · Open workspace →</span></a>{% empty %}No permitted region.{% endfor %}</div>
+{% endif %}
+</section>
+{% endblock %}

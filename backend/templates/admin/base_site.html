@@ -1,5 +1,5 @@
 {% extends "admin/base_site.html" %}
-{% load static staff_bell %}
+{% load static staff_bell finance_links %}
 {% block extrahead %}
   {{ block.super }}
   {% if has_permission and not is_popup %}
@@ -9,6 +9,9 @@
 {% endblock %}
 {% block userlinks %}
   {% if has_permission and not is_popup %}
+    {% finance_access request as finance %}
+    {% if finance.manager %}<a href="{% url 'finance:overview' %}">Financial management</a> / {% endif %}
+    {% if finance.submit %}<a href="{% url 'finance:my_expenses' %}">My expenses</a> / {% endif %}
     {% staff_summary request as feed %}
     <details id="staff-bell" data-url="{% url 'staff-inbox-preview' %}">
       {% include "admin/staff_preview.html" with latest=feed.latest unread=feed.unread %}

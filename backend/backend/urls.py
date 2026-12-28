@@ -63,6 +63,7 @@ urlpatterns = [
     path("api/v1/staff/reschedules/<int:pk>/review/", schedule.review),
     path("api/v1/staff/rentals/<int:pk>/review/", rental_review),
     path("api/v1/staff/invoices/<int:pk>/credit-notes/", issue_credit_note),
+    path("admin/finance/", include("finance.urls")),
     path("admin/", admin.site.urls),
     path("api/v1/auth/", include("accounts.urls")),
     path("api/v1/customer/", include("customer.urls")),

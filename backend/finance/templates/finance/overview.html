@@ -1,0 +1,29 @@
+{% extends "finance/base.html" %}
+{% block finance_content %}
+<section class="finance-panel">
+<h2>Operational finance overview</h2>
+<p>Amounts below are from existing issued invoices, posted payments and recorded expense approvals. These are not recognized revenue or final profit. Use Profit &amp; loss to review actual costs, payroll and confirmed revenue.</p>
+<form method="get" class="finance-filter">{{ form.as_p }}<button type="submit">Apply filters</button></form>
+<a class="finance-action" href="{% url 'finance:approvals' %}">Review pending expenses ({{ pending_count }})</a>
+</section>
+{% for r in rows %}
+<section class="finance-panel">
+<h2>{{ r.currency }} — selected period</h2>
+<div class="finance-grid">
+<div class="finance-card"><span>Issued invoice value (including tax)</span><strong>{{ r.currency }} {{ r.billed|floatformat:2 }}</strong></div>
+<div class="finance-card"><span>Issued invoices before tax</span><strong>{{ r.currency }} {{ r.billed_ex_tax|floatformat:2 }}</strong></div>
+<div class="finance-card"><span>Tax on issued invoices</span><strong>{{ r.currency }} {{ r.tax|floatformat:2 }}</strong></div>
+<div class="finance-card"><span>Payments received in period</span><strong>{{ r.currency }} {{ r.collected|floatformat:2 }}</strong></div>
+<div class="finance-card"><span>Credit notes issued in period</span><strong>{{ r.currency }} {{ r.credits|floatformat:2 }}</strong></div>
+<div class="finance-card"><span>Approved employee expenses (not all company costs)</span><strong>{{ r.currency }} {{ r.approved_expenses|floatformat:2 }}</strong></div>
+<div class="finance-card"><span>Pending / returned expenses</span><strong>{{ r.currency }} {{ r.unapproved_expenses|floatformat:2 }}</strong></div>
+</div>
+<h2>Current balances (all dates)</h2>
+<div class="finance-grid">
+<div class="finance-card"><span>Outstanding receivables</span><strong>{{ r.currency }} {{ r.receivable|floatformat:2 }}</strong></div>
+<div class="finance-card"><span>Overdue receivables</span><strong>{{ r.currency }} {{ r.overdue|floatformat:2 }}</strong></div>
+<div class="finance-card"><span>Published pending charges, not invoiced</span><strong>{{ r.currency }} {{ r.pending|floatformat:2 }}</strong></div>
+</div>
+</section>
+{% empty %}<p>No totals match these filters.</p>{% endfor %}
+{% endblock %}

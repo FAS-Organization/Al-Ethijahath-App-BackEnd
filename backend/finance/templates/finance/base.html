@@ -1,0 +1,26 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'finance/finance.css' %}">{% endblock %}
+{% block breadcrumbs %}
+<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Home</a> › Financial management</div>
+{% endblock %}
+{% block content %}
+<div class="finance-shell">
+<nav class="finance-nav" aria-label="Finance navigation">
+{% if finance_manager %}
+<a href="{% url 'finance:overview' %}">Overview</a>
+<a href="{% url 'finance:desk' %}">Profit &amp; loss</a>
+<a href="{% url 'finance:approvals' %}">Expense approvals</a>
+<a href="{% url 'finance:approvals' %}?status=all">Expense history</a>
+{% endif %}
+{% if finance_submit %}
+<a href="{% url 'finance:my_expenses' %}">My expenses</a>
+<a href="{% url 'finance:vehicles' %}">My vehicles</a>
+<a href="{% url 'finance:new' %}">Submit expense</a>
+{% endif %}
+<a href="{% url 'finance:updates' %}">Expense notifications</a>
+<a href="{% url 'finance:alerts' %}">Finance alerts ({{ unread_finance }})</a>
+</nav>
+{% block finance_content %}{% endblock %}
+</div>
+{% endblock %}

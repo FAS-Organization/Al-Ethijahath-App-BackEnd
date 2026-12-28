@@ -1,0 +1,14 @@
+{% extends "finance/base.html" %}
+{% block finance_content %}
+<a href="{% url 'finance:report' r.pk %}">Return to {{ r }} report</a>
+<section class="finance-panel">
+<form class="finance-filter" method="get">{{ form.as_p }}
+<label>Group <select name="target"><option value="">All groups</option>{% for t in targets %}<option {% if target == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+<label>Category <select name="category"><option value="">All categories</option>{% for c in categories %}<option {% if category == c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+<button>Compare</button></form>
+{% if caption %}<h2>{{ caption }}</h2><p>Each group shows its own contribution. Unassigned overhead stays in the regional total. Bars show magnitude. A minus sign means a negative value.</p>
+<a href="{% querystring format='pdf' %}">PDF</a> · <a href="{% querystring format='xlsx' %}">Excel</a>
+<div class="finance-table"><table><tr><th>Metric or cost category</th><th>Selected</th><th>Previous</th><th>Change</th></tr>
+{% for label,x,y,z in rows %}<tr><td>{{ label }}</td><td>{{ x }} <progress max="{{ limit }}" value="{{ x|stringformat:'s'|cut:'-' }}"></progress></td><td>{{ y }} <progress style="accent-color:#8894a1" max="{{ limit }}" value="{{ y|stringformat:'s'|cut:'-' }}"></progress></td><td>{{ z }}</td></tr>{% endfor %}</table></div>
+<h2>Selected transactions</h2><div class="finance-table"><table>{% for row in lines %}<tr>{% for col in row %}<td>{{ col }}</td>{% endfor %}</tr>{% empty %}<tr><td>No matching activity. Clear the filters or change dates.</td></tr>{% endfor %}</table></div>{% endif %}</section>
+{% endblock %}

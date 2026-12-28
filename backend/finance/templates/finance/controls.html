@@ -1,0 +1,13 @@
+{% extends "finance/base.html" %}
+{% block finance_content %}
+<a class="finance-action" href="{% url 'finance:report' r.pk %}">{{ r }} · Return to report</a>
+<section class="finance-panel"><h2>Awaiting confirmation</h2>
+{% for d in drafts %}<form method="post">{% csrf_token %}<input type="hidden" name="key" value="{{ d.pk }}"><a href="{% url 'finance:proposal' r.pk d.pk %}">{{ d.month|date:"F Y" }} · {{ d.schedule.template }} · Review</a> <button name="action" value="skip">Skip this month</button></form>{% empty %}No proposals due.{% endfor %}
+<h2>Monthly schedules</h2>
+{% for s in plans %}<form method="post">{% csrf_token %}<input type="hidden" name="key" value="{{ s.pk }}">{{ s.template }} · Next {{ s.next_month }} <button name="action" value="stop">Stop and discard unposted proposals</button></form>{% empty %}Start a schedule from a salary or operating expense in Latest entries.{% endfor %}</section>
+<section class="finance-panel"><h2>Close or reopen a past month</h2><p>Review the full month and its warnings first. Closing freezes the regional report and blocks finance postings. Operational invoices and payments can still change live reports. Use the archive for the signed-off figures.</p>
+<form method="post">{% csrf_token %}<input type="month" name="month" required aria-label="Month"> <input name="reason" required maxlength="300" placeholder="Reason and review notes"> <button name="action" value="close">Close month</button>{% if request.user.employee.global_scope %} <button name="action" value="open">Reopen month</button>{% endif %}</form>
+{% for h in history %}<p>{{ h.month|date:"F Y" }} · {% if h.closed %}<a href="{% url 'finance:archive' h.pk %}">Closed report</a>{% else %}Reopened{% endif %} · {{ h.actor }} · {{ h.recorded }} · {{ h.reason }}</p>{% endfor %}</section>
+<section class="finance-panel"><h2>Salary corrections</h2>{% for v in revisions %}<details><summary>{{ v.salary.reference }} · {{ v.before.amount }} → {{ v.after.amount }} · {{ v.actor }} · {{ v.recorded }}</summary><p>{{ v.reason }}</p><p>Before {{ v.before.details }}</p><p>After {{ v.after.details }}</p></details>{% empty %}No corrections.{% endfor %}</section>
+<section class="finance-panel"><h2>Alert thresholds · {{ r.currency }}</h2><p>The daily check reviews individual claims and monthly approved spending per vehicle. Zero disables that threshold.</p><form method="post">{% csrf_token %}{{ limits.as_p }}<button name="action" value="limits">Save limits</button></form></section>
+{% endblock %}

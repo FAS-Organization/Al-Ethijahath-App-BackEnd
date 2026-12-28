@@ -1,0 +1,13 @@
+{% extends "finance/base.html" %}
+{% load static %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'finance/receipt-preview.js' %}"></script>{% endblock %}
+{% block finance_content %}
+<section class="finance-panel finance-form">
+<p>Currency: <strong>{{ currency }}</strong>. Your employee and region are taken from your staff profile.</p>
+{% if correction %}<div class="finance-warning"><strong>Manager requested correction:</strong> {{ correction }}</div>{% endif %}
+<p>Use the actual expense date and amount. Enter a receipt or explain why you cannot provide one. If a receipt was attached previously, leave the upload empty to retain it.</p>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}<div id="finance-receipt-preview" hidden><p>Selected image preview</p><img alt="Selected receipt image" style="max-width:100%;max-height:320px"></div>
+<button type="submit">Submit for review</button>
+<a href="{% url 'finance:my_expenses' %}">Cancel</a>
+</form></section>
+{% endblock %}
