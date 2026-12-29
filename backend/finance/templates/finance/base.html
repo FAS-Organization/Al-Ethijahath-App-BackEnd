@@ -12,6 +12,7 @@
 <a href="{% url 'finance:desk' %}">Profit &amp; loss</a>
 <a href="{% url 'finance:approvals' %}">Expense approvals</a>
 <a href="{% url 'finance:approvals' %}?status=all">Expense history</a>
+<a href="{% url 'finance:reimbursements' %}">Reimbursements</a>
 {% endif %}
 {% if finance_submit %}
 <a href="{% url 'finance:my_expenses' %}">My expenses</a>

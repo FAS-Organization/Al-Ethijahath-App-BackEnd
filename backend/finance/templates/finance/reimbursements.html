@@ -1,0 +1,34 @@
+{% extends "finance/base.html" %}
+{% block finance_content %}
+<section class="finance-panel">
+  <h2>Recorded employee reimbursements</h2>
+  <p>Find actual payments by employee, payment reference, date or method. These payments settle approved expenses and do not create another expense.</p>
+  <form method="get" class="finance-filter">
+    {{ form.non_field_errors }}
+    {% for field in form %}<div><p>{{ field.label_tag }}{{ field }}{{ field.errors }}</p></div>{% endfor %}
+    <button type="submit">Search</button>
+    <a href="{% url 'finance:reimbursements' %}">Clear filters</a>
+  </form>
+  <div class="finance-table"><table>
+    <thead><tr><th>Paid on</th><th>Employee / region</th><th>Expense</th><th>Method</th><th>Payment reference</th><th>Amount</th><th>Recorded by</th></tr></thead>
+    <tbody>
+      {% for p in pagination %}
+        <tr>
+          <td>{{ p.paid_on|date:"d M Y" }}</td>
+          <td>{{ p.expense.employee.employee_id }} · {% firstof p.expense.employee.user.get_full_name p.expense.employee.user.email %}<br>{{ p.expense.region.name }}</td>
+          <td><a href="{% url 'finance:detail' p.expense_id %}">{{ p.expense }}</a></td>
+          <td>{{ p.get_payment_method_display }}</td>
+          <td>{{ p.reference }}</td>
+          <td>{{ p.expense.currency }} {{ p.amount }}</td>
+          <td>{{ p.recorded_by }}</td>
+        </tr>
+      {% empty %}<tr><td colspan="7">No payments match these filters.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <div class="finance-pages">
+    {% if pagination.has_previous %}<a href="?{{ filter_query }}&amp;page={{ pagination.previous_page_number }}">Previous</a>{% endif %}
+    {{ pagination.paginator.count }} payment{{ pagination.paginator.count|pluralize }} · Page {{ pagination.number }} of {{ pagination.paginator.num_pages }}
+    {% if pagination.has_next %}<a href="?{{ filter_query }}&amp;page={{ pagination.next_page_number }}">Next</a>{% endif %}
+  </div>
+</section>
+{% endblock %}

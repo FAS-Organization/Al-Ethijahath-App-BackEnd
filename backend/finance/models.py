@@ -148,6 +148,12 @@ class ExpenseEvent(models.Model):
 
 
 class Reimbursement(models.Model):
+    class Method(models.TextChoices):
+        CASH = "cash", "Cash in hand"
+        BANK = "bank_transfer", "Bank transfer"
+        CHEQUE = "cheque", "Cheque"
+        LEGACY = "legacy", "Not recorded (previous payment)"
+
     expense = models.ForeignKey(
         Expense, on_delete=models.PROTECT, related_name="reimbursements"
     )
@@ -155,7 +161,8 @@ class Reimbursement(models.Model):
         max_digits=16, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))]
     )
     paid_on = models.DateField()
-    reference = models.CharField(max_length=100)
+    payment_method = models.CharField(max_length=20, choices=Method.choices)
+    reference = models.CharField(max_length=100, db_index=True)
     recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     token = models.UUIDField(unique=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -168,6 +175,31 @@ class Reimbursement(models.Model):
             ),
             models.UniqueConstraint(
                 fields=["expense", "reference"], name="finance_reimburse_reference"
+            ),
+            models.UniqueConstraint(
+                fields=["reference"], condition=Q(payment_method="cash"),
+                name="fin_cash_reimburse_reference",
+            ),
+            models.CheckConstraint(
+                condition=Q(payment_method__in=["cash", "bank_transfer", "cheque", "legacy"]),
+                name="fin_reimburse_method_valid",
+            ),
+        ]
+
+
+class CashReimbursementSequence(models.Model):
+    """A counter for the payment year in each region, not a Manager's account."""
+    region = models.ForeignKey("web.Region", on_delete=models.PROTECT)
+    year = models.PositiveIntegerField()
+    next_number = models.PositiveBigIntegerField(default=1)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["region", "year"], name="fin_cash_sequence_region_year"
+            ),
+            models.CheckConstraint(
+                condition=Q(next_number__gte=1), name="fin_cash_sequence_positive"
             ),
         ]
 

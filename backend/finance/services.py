@@ -5,7 +5,7 @@ from django.db.models import Sum
 from django.utils import timezone
 from .access import manager_expenses, require_submit
 from .forms import ClaimForm, region_today
-from .models import Expense, ExpenseEvent, Receipt, Reimbursement
+from .models import CashReimbursementSequence, Expense, ExpenseEvent, Receipt, Reimbursement
 
 ZERO = Decimal("0.00")
 
@@ -242,6 +242,24 @@ def reimbursement_status(expense, paid):
     return "Partially reimbursed" if paid else "Awaiting reimbursement"
 
 
+def next_cash_reference(region, paid_on):
+    # Called only after guard() has locked the region inside record_reimbursement.
+    # The DB unique constraints and row lock also protect against concurrent Managers.
+    sequence, _ = CashReimbursementSequence.objects.select_for_update().get_or_create(
+        region=region, year=paid_on.year
+    )
+    number = sequence.next_number
+    while True:
+        reference = f"{region.code}-CASH-{paid_on.year}-{number:06d}"
+        number += 1
+        # Historical manual references may already use this format; never reuse them.
+        if not Reimbursement.objects.filter(reference=reference).exists():
+            break
+    sequence.next_number = number
+    sequence.save(update_fields=["next_number"])
+    return reference
+
+
 @transaction.atomic
 def record_reimbursement(user, pk, data):
     expense = manager_expenses(user).select_for_update().get(pk=pk)
@@ -253,6 +271,15 @@ def record_reimbursement(user, pk, data):
     ).first()
     if existing:
         return existing
+    method = data.get("payment_method")
+    allowed_methods = (
+        Reimbursement.Method.CASH, Reimbursement.Method.BANK, Reimbursement.Method.CHEQUE,
+    )
+    if method not in allowed_methods:
+        raise ValidationError("Select a valid reimbursement payment method.")
+    reference = (data.get("reference") or "").strip()
+    if method != Reimbursement.Method.CASH and not reference:
+        raise ValidationError("Enter the bank transaction reference or cheque number.")
     if (
         expense.status != Expense.Status.APPROVED
         or expense.funding != Expense.Funding.PERSONAL
@@ -266,7 +293,9 @@ def record_reimbursement(user, pk, data):
         )
     if data["amount"] > expense.amount - reimbursed(expense):
         raise ValidationError("Reimbursement exceeds the remaining amount.")
-    if expense.reimbursements.filter(reference=data["reference"]).exists():
+    if method == Reimbursement.Method.CASH:
+        reference = next_cash_reference(expense.region, data["paid_on"])
+    elif expense.reimbursements.filter(reference=reference).exists():
         raise ValidationError(
             "This payment reference is already recorded for the claim."
         )
@@ -274,7 +303,8 @@ def record_reimbursement(user, pk, data):
         expense=expense,
         amount=data["amount"],
         paid_on=data["paid_on"],
-        reference=data["reference"],
+        payment_method=method,
+        reference=reference,
         recorded_by=user,
         token=data["token"],
     )
@@ -284,6 +314,6 @@ def record_reimbursement(user, pk, data):
         expense,
         user,
         "reimbursement",
-        f"{entry.amount} {expense.currency}; {entry.reference}",
+        f"{entry.amount} {expense.currency}; {entry.get_payment_method_display()}; {entry.reference}",
     )
     return entry

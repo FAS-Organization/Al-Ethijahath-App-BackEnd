@@ -159,6 +159,7 @@ class Workspace(Fixtures, TestCase):
             self.url("detail", pk=expense.pk),
             dict(
                 action="reimburse",
+                payment_method="bank_transfer",
                 amount=100,
                 paid_on=region_today(self.r),
                 reference="DEMO",

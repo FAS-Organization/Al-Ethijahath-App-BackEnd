@@ -9,6 +9,7 @@ urlpatterns = [
     path("my-expenses/", admin.site.admin_view(views.my_expenses), name="my_expenses"),
     path("my-expenses/new/", admin.site.admin_view(views.new_expense), name="new"),
     path("approvals/", admin.site.admin_view(views.approvals), name="approvals"),
+    path("reimbursements/", admin.site.admin_view(views.reimbursements), name="reimbursements"),
     path("expenses/<int:pk>/", admin.site.admin_view(views.detail), name="detail"),
     path(
         "expenses/<int:pk>/correct/",

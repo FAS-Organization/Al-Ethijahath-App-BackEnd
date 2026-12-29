@@ -1,4 +1,6 @@
 {% extends "finance/base.html" %}
+{% load static %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'finance/reimbursement-form.js' %}"></script>{% endblock %}
 {% block finance_content %}
 <section class="finance-panel">
 <h2>{{ expense.get_status_display }} · {{ expense.currency }} {{ expense.amount }}</h2>
@@ -14,7 +16,7 @@
 <dt>Funding</dt><dd>{{ expense.get_funding_display }}</dd>
 <dt>Payment method</dt><dd>{{ expense.get_payment_method_display }}</dd>
 <dt>Reference</dt><dd>{{ expense.reference|default:"Not supplied" }}</dd>
-<dt>Reimbursement</dt><dd>{{ reimbursement_status }} · {{ expense.currency }} {{ paid }}</dd>
+<dt>Reimbursement</dt><dd>{{ reimbursement_status }} · {{ expense.currency }} {{ paid }}{% if remaining_reimbursement is not None %}<br>Remaining: {{ expense.currency }} {{ remaining_reimbursement }}{% endif %}</dd>
 {% if expense.review_reason %}<dt>Review reason</dt><dd>{{ expense.review_reason }}</dd>{% endif %}
 </dl>
 {% if expense.missing_receipt_reason %}<p class="finance-warning"><strong>Missing receipt:</strong> {{ expense.missing_receipt_reason }}</p>{% endif %}
@@ -29,12 +31,25 @@
 </section>{% endif %}
 {% if may_reimburse %}<section class="finance-panel finance-form"><h2>Record actual reimbursement</h2>
 <p>This does not transfer money and does not create another expense. Record payment only after it has taken place.</p>
-<form method="post">{% csrf_token %}<input type="hidden" name="action" value="reimburse">{{ reimburse.as_p }}<button type="submit">Record reimbursement</button></form>
+<p><strong>Remaining to reimburse: {{ expense.currency }} {{ remaining_reimbursement }}</strong></p>
+<form method="post" id="finance-reimbursement-form" class="fin-claim">
+  {% csrf_token %}<input type="hidden" name="action" value="reimburse">
+  {% for hidden in reimburse.hidden_fields %}{{ hidden }}{{ hidden.errors }}{% endfor %}
+  {{ reimburse.non_field_errors }}
+  {% include "finance/claim_field.html" with field=reimburse.amount %}
+  {% include "finance/claim_field.html" with field=reimburse.paid_on %}
+  {% include "finance/claim_field.html" with field=reimburse.payment_method %}
+  <div id="fin-cash-reference" class="finance-warning" hidden>
+    <strong>Payment reference</strong><p>A unique cash reference will be generated automatically when you record the payment.</p>
+  </div>
+  {% include "finance/claim_field.html" with field=reimburse.reference %}
+  <div class="fin-claim-actions"><button type="submit">Record reimbursement</button></div>
+</form>
 </section>{% endif %}
 <section class="finance-panel"><h2>Reimbursement history</h2>
-<div class="finance-table"><table><thead><tr><th>Date</th><th>Amount</th><th>Reference</th></tr></thead><tbody>
-{% for p in payments %}<tr><td>{{ p.paid_on }}</td><td>{{ expense.currency }} {{ p.amount }}</td><td>{{ p.reference }}</td></tr>
-{% empty %}<tr><td colspan="3">No reimbursements recorded.</td></tr>{% endfor %}</tbody></table></div>
+<div class="finance-table"><table><thead><tr><th>Date</th><th>Amount</th><th>Payment method</th><th>Payment reference</th></tr></thead><tbody>
+{% for p in payments %}<tr><td>{{ p.paid_on }}</td><td>{{ expense.currency }} {{ p.amount }}</td><td>{{ p.get_payment_method_display }}</td><td>{{ p.reference }}</td></tr>
+{% empty %}<tr><td colspan="4">No reimbursements recorded.</td></tr>{% endfor %}</tbody></table></div>
 </section>
 <section class="finance-panel"><h2>Expense history</h2>
 <div class="finance-table"><table><thead><tr><th>Action</th><th>Date</th><th>Amount</th><th>Reason</th></tr></thead><tbody>

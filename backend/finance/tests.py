@@ -160,7 +160,7 @@ class FinanceTests(TestCase):
         claim = self.claim()
         self.decision(claim, "approved", "Reviewed missing receipt exception.")
         token = str(uuid4())
-        data = dict(action="reimburse", amount="100.00", paid_on=region_today(self.r).isoformat(),
+        data = dict(action="reimburse", payment_method="bank_transfer", amount="100.00", paid_on=region_today(self.r).isoformat(),
                     reference="DEMO-PAY-1", token=token)
         url = self.url("detail", pk=claim.pk)
         self.assertEqual(self.client.post(url, data).status_code, 302)
@@ -226,7 +226,7 @@ class FinanceTests(TestCase):
         self.assertEqual(claim.status, Expense.Status.PENDING)
         self.assertEqual(self.decision(claim, "approved", "Verified company cash use.").status_code, 302)
         result = self.client.post(self.url("detail", pk=claim.pk), dict(
-            action="reimburse", amount="50.00", paid_on=region_today(self.r).isoformat(),
+            action="reimburse", payment_method="bank_transfer", amount="50.00", paid_on=region_today(self.r).isoformat(),
             reference="DEMO-CASH", token=str(uuid4())))
         self.assertEqual(result.status_code, 200)
         self.assertEqual(Reimbursement.objects.count(), 0)

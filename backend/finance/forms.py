@@ -7,7 +7,7 @@ from PIL import Image, UnidentifiedImageError
 from django import forms
 from django.utils import timezone
 from .access import eligible_jobs
-from .models import Expense, ExpenseCategory
+from .models import Expense, ExpenseCategory, Reimbursement
 
 MAX_RECEIPT = 8 * 1024 * 1024
 FORMATS = {
@@ -219,11 +219,30 @@ class ReimbursementForm(forms.Form):
     amount = forms.DecimalField(
         min_value=Decimal("0.01"), max_digits=16, decimal_places=2
     )
-    paid_on = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    paid_on = forms.DateField(
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"})
+    )
+    payment_method = forms.ChoiceField(
+        choices=[("", "Select payment method")] + [
+            (method, label) for method, label in Reimbursement.Method.choices
+            if method != Reimbursement.Method.LEGACY
+        ],
+    )
     reference = forms.CharField(
-        max_length=100, help_text="Unique payment evidence reference for this expense."
+        max_length=100, required=False,
+        label="Payment reference",
+        help_text="For bank transfer or cheque, enter the actual transaction reference or cheque number. Cash references are generated automatically."
     )
     token = forms.UUIDField(widget=forms.HiddenInput, initial=uuid4)
+
+    def clean(self):
+        data = super().clean()
+        method = data.get("payment_method")
+        if method == Reimbursement.Method.CASH:
+            data["reference"] = ""
+        elif method in (Reimbursement.Method.BANK, Reimbursement.Method.CHEQUE) and not data.get("reference"):
+            self.add_error("reference", "Enter the bank transaction reference or cheque number.")
+        return data
 
 
 def region_today(region):

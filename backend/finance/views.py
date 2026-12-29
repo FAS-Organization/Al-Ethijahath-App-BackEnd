@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods
 from . import access, services
 from .forms import ClaimForm, ReviewForm, ReimbursementForm, region_today
-from .models import Expense, Receipt
+from .models import Expense, Receipt, Reimbursement
 from web.models import Region
 from .reporting import overview_rows, overview_records, OVERVIEW_SECTIONS, regions_for
 
@@ -248,7 +248,7 @@ def detail(request, pk):
                         request.user, pk, reimburse.cleaned_data
                     )
                     messages.success(
-                        request, "Reimbursement recorded, with no new expense."
+                        request, "Reimbursement recorded. See the payment reference in reimbursement history. No new expense was created."
                     )
                     return redirect("finance:detail", pk=pk)
             elif action == "cancel" and owner:
@@ -289,6 +289,10 @@ def detail(request, pk):
         review=review,
         reimburse=reimburse,
         paid=paid,
+        remaining_reimbursement=expense.amount - paid if (
+            expense.funding == Expense.Funding.PERSONAL
+            and expense.status == Expense.Status.APPROVED
+        ) else None,
         reimbursement_status=services.reimbursement_status(expense, paid),
         may_review=may_review,
         may_reimburse=may_reimburse,
@@ -302,6 +306,61 @@ def detail(request, pk):
         payments=expense.reimbursements.all(),
     )
 
+
+
+class ReimbursementFilter(forms.Form):
+    employee = forms.CharField(required=False, max_length=150, label="Employee ID or name")
+    reference = forms.CharField(required=False, max_length=100, label="Payment reference")
+    start = forms.DateField(required=False, label="Paid from", widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
+    end = forms.DateField(required=False, label="Paid to", widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
+    method = forms.ChoiceField(
+        required=False, choices=[("", "All payment methods")] + list(Reimbursement.Method.choices),
+        label="Payment method",
+    )
+
+    def clean(self):
+        data = super().clean()
+        if data.get("start") and data.get("end") and data["start"] > data["end"]:
+            self.add_error("end", "End date must be on or after start date.")
+        return data
+
+
+@require_GET
+def reimbursements(request):
+    # Scope records before applying any search terms. This never exposes another
+    # region's data to a regional Manager or gives expense submitters finance access.
+    expenses = access.manager_expenses(request.user)
+    rows = Reimbursement.objects.filter(expense__in=expenses).select_related(
+        "expense__employee__user", "expense__region", "recorded_by"
+    ).order_by("-paid_on", "-pk")
+    form = ReimbursementFilter(request.GET)
+    if form.is_valid():
+        data = form.cleaned_data
+        if data["employee"]:
+            employee = data["employee"]
+            rows = rows.filter(
+                Q(expense__employee__employee_id__icontains=employee)
+                | Q(expense__employee__user__first_name__icontains=employee)
+                | Q(expense__employee__user__last_name__icontains=employee)
+                | Q(expense__employee__user__email__icontains=employee)
+            )
+        if data["reference"]:
+            rows = rows.filter(reference__icontains=data["reference"])
+        if data["start"]:
+            rows = rows.filter(paid_on__gte=data["start"])
+        if data["end"]:
+            rows = rows.filter(paid_on__lte=data["end"])
+        if data["method"]:
+            rows = rows.filter(payment_method=data["method"])
+    else:
+        rows = rows.none()
+    pagination = Paginator(rows, 25).get_page(request.GET.get("page"))
+    filters = request.GET.copy()
+    filters.pop("page", None)
+    return page(
+        request, "reimbursements.html", "Reimbursements",
+        form=form, pagination=pagination, filter_query=filters.urlencode(),
+    )
 
 @require_GET
 def receipt(request, pk, receipt_id):
