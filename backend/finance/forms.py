@@ -102,7 +102,7 @@ class ClaimForm(forms.ModelForm):
             "missing_receipt_reason",
         )
         widgets = {
-            "incurred_on": forms.DateInput(attrs={"type": "date"}),
+            "incurred_on": forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
             "description": forms.Textarea(attrs={"rows": 3}),
             "missing_receipt_reason": forms.Textarea(attrs={"rows": 2}),
         }
@@ -115,8 +115,34 @@ class ClaimForm(forms.ModelForm):
         self.fields["subcategory"].queryset = self.fields[
             "subcategory"
         ].queryset.filter(region=user.employee.region)
+        self.fields["incurred_on"].label = "Expense date"
+        self.fields["description"].label = "Why did you spend this money?"
+        self.fields["description"].help_text = (
+            "Describe what you paid for and why it was needed. "
+            "Example: Changed the engine oil in the assigned Hilux."
+        )
+        self.fields["subcategory"].label = "Expense subcategory (optional)"
+        self.fields["vehicle"].label = "Registered vehicle"
+        self.fields["vehicle"].help_text = (
+            "Choose your assigned vehicle, or enter its plate below."
+        )
+        self.fields["litres"].label = "Fuel litres (optional)"
+        self.fields["odometer"].label = "Odometer reading (optional)"
+        self.fields["vehicle_number"].label = "Vehicle plate (if not in the list)"
         self.fields["vehicle_number"].help_text = (
-            "For unregistered vehicles only. Use the list for assigned vehicles."
+            "Enter the plate only if the vehicle is not registered in the system."
+        )
+        self.fields["funding"].label = "Who paid?"
+        self.fields["vendor"].label = "Shop, station or workshop"
+        self.fields["job_equipment"].label = "Related service job (optional)"
+        self.fields["reference"].label = "Payment or receipt reference (optional)"
+        self.fields["breakdown"].label = "Extra cost details (optional)"
+        self.fields["breakdown"].help_text = (
+            "Add any useful details not already in your reason."
+        )
+        self.fields["missing_receipt_reason"].label = "Why is there no receipt?"
+        self.fields["missing_receipt_reason"].help_text = (
+            "Explain only if you do not have a receipt."
         )
         self.user = user
         self.existing_receipt = existing_receipt
@@ -126,7 +152,7 @@ class ClaimForm(forms.ModelForm):
         self.fields["job_equipment"].required = False
         self.fields["incurred_on"].initial = region_today(user.employee.region)
         self.fields["receipt"].help_text = (
-            "Up to 4 images or PDFs, 8 MB each. New files replace the current set. Required unless you explain why unavailable."
+            "Choose up to 4 images or PDFs (8 MB each). If you cannot attach a receipt, explain why below."
         )
 
     def clean_receipt(self):

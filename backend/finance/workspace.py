@@ -261,7 +261,7 @@ def updates(request):
     rows = access.readable_expenses(request.user)
     events = (
         ExpenseEvent.objects.filter(expense__in=rows)
-        .select_related("expense")
+        .select_related("expense__employee__user", "expense__region")
         .order_by("-pk")
     )
     return page(

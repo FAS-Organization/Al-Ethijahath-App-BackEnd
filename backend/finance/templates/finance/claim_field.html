@@ -1,0 +1,6 @@
+<div class="fin-claim-field" data-field="{{ field.name }}">
+  {{ field.label_tag }}
+  {{ field.errors }}
+  {{ field }}
+  {% if field.help_text %}<div class="fin-help">{{ field.help_text }}</div>{% endif %}
+</div>

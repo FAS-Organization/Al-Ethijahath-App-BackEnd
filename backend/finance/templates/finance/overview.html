@@ -1,29 +1,138 @@
 {% extends "finance/base.html" %}
 {% block finance_content %}
-<section class="finance-panel">
-<h2>Operational finance overview</h2>
-<p>Amounts below are from existing issued invoices, posted payments and recorded expense approvals. These are not recognized revenue or final profit. Use Profit &amp; loss to review actual costs, payroll and confirmed revenue.</p>
-<form method="get" class="finance-filter">{{ form.as_p }}<button type="submit">Apply filters</button></form>
-<a class="finance-action" href="{% url 'finance:approvals' %}">Review pending expenses ({{ pending_count }})</a>
+<div class="fin-overview">
+<section class="finance-panel fin-overview-filter">
+  <div class="fin-section-head">
+    <div><h2>Financial overview</h2>
+      <p>See customer bills, payments, employee expenses and charges not yet invoiced.</p>
+    </div>
+    <a class="finance-action" href="{% url 'finance:desk' %}">View profit &amp; loss →</a>
+  </div>
+  <form method="get" class="finance-filter">
+    <input type="hidden" name="section" value="{{ section }}">
+    {{ form.as_p }}<button type="submit">Apply filters</button>
+  </form>
+  {% if records != None %}<p class="fin-context"><strong>{{ region_label }}</strong> · {{ period_start|date:"d M Y" }} – {{ period_end|date:"d M Y" }}</p>{% endif %}
 </section>
 {% for r in rows %}
-<section class="finance-panel">
-<h2>{{ r.currency }} — selected period</h2>
-<div class="finance-grid">
-<div class="finance-card"><span>Issued invoice value (including tax)</span><strong>{{ r.currency }} {{ r.billed|floatformat:2 }}</strong></div>
-<div class="finance-card"><span>Issued invoices before tax</span><strong>{{ r.currency }} {{ r.billed_ex_tax|floatformat:2 }}</strong></div>
-<div class="finance-card"><span>Tax on issued invoices</span><strong>{{ r.currency }} {{ r.tax|floatformat:2 }}</strong></div>
-<div class="finance-card"><span>Payments received in period</span><strong>{{ r.currency }} {{ r.collected|floatformat:2 }}</strong></div>
-<div class="finance-card"><span>Credit notes issued in period</span><strong>{{ r.currency }} {{ r.credits|floatformat:2 }}</strong></div>
-<div class="finance-card"><span>Approved employee expenses (not all company costs)</span><strong>{{ r.currency }} {{ r.approved_expenses|floatformat:2 }}</strong></div>
-<div class="finance-card"><span>Pending / returned expenses</span><strong>{{ r.currency }} {{ r.unapproved_expenses|floatformat:2 }}</strong></div>
-</div>
-<h2>Current balances (all dates)</h2>
-<div class="finance-grid">
-<div class="finance-card"><span>Outstanding receivables</span><strong>{{ r.currency }} {{ r.receivable|floatformat:2 }}</strong></div>
-<div class="finance-card"><span>Overdue receivables</span><strong>{{ r.currency }} {{ r.overdue|floatformat:2 }}</strong></div>
-<div class="finance-card"><span>Published pending charges, not invoiced</span><strong>{{ r.currency }} {{ r.pending|floatformat:2 }}</strong></div>
-</div>
+<section class="finance-panel fin-summary-panel">
+  <h2>{{ r.currency }} · Financial summary</h2>
+  <div class="fin-summary-label">During selected dates</div>
+  <div class="fin-overview-cards">
+    <a class="fin-stat fin-in" href="?{{ filter_query }}&amp;section=payments#finance-records">
+      <span>Money received</span><strong>{{ r.currency }} {{ r.collected|floatformat:"2g" }}</strong>
+      <small>Posted customer payments</small>
+    </a>
+    <a class="fin-stat" href="?{{ filter_query }}&amp;section=billing#finance-records">
+      <span>Invoices issued</span><strong>{{ r.currency }} {{ r.billed|floatformat:"2g" }}</strong>
+      <small>Before tax: {{ r.billed_ex_tax|floatformat:"2g" }} · Tax: {{ r.tax|floatformat:"2g" }}</small>
+    </a>
+    <a class="fin-stat" href="?{{ filter_query }}&amp;section=credits#finance-records">
+      <span>Credits given to customers</span><strong>{{ r.currency }} {{ r.credits|floatformat:"2g" }}</strong>
+      <small>Reductions to issued bills</small>
+    </a>
+    <a class="fin-stat fin-out" href="?{{ filter_query }}&amp;section=expenses#finance-records">
+      <span>Approved employee expenses</span><strong>{{ r.currency }} {{ r.approved_expenses|floatformat:"2g" }}</strong>
+      <small>Pending / returned: {{ r.currency }} {{ r.unapproved_expenses|floatformat:"2g" }}</small>
+    </a>
+  </div>
+  <div class="fin-summary-label">Current balances · includes all dates</div>
+  <div class="fin-overview-cards fin-balance-cards">
+    <a class="fin-stat fin-due" href="?{{ filter_query }}&amp;section=billing#finance-records">
+      <span>Customers still owe</span><strong>{{ r.currency }} {{ r.receivable|floatformat:"2g" }}</strong>
+      <small>Overdue: {{ r.currency }} {{ r.overdue|floatformat:"2g" }}</small>
+    </a>
+    <a class="fin-stat fin-wait" href="?{{ filter_query }}&amp;section=charges#finance-records">
+      <span>Charges awaiting invoice</span><strong>{{ r.currency }} {{ r.pending|floatformat:"2g" }}</strong>
+      <small>Not included in unpaid invoice balances</small>
+    </a>
+  </div>
 </section>
-{% empty %}<p>No totals match these filters.</p>{% endfor %}
+{% empty %}
+{% if records != None %}<section class="finance-panel"><p>No totals match these filters.</p></section>{% endif %}
+{% endfor %}
+{% if records != None %}
+<section class="finance-panel fin-records" id="finance-records">
+  <div class="fin-section-head">
+    <div><h2>Transaction details</h2><p>Select a category to see where each amount comes from.</p></div>
+    <a class="finance-action" href="{% url 'finance:approvals' %}">Review expenses ({{ pending_count }} pending in your permitted regions)</a>
+  </div>
+  <nav class="fin-section-tabs" aria-label="Transaction categories">
+    {% for key,label in sections %}
+    <a href="?{{ filter_query }}&amp;section={{ key }}#finance-records"{% if section == key %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% if section == "billing" %}
+  <h3>Customer invoices</h3>
+  <p class="fin-table-note">Shows issued invoices in the selected dates, invoices with payments or credits during those dates, and any invoices still unpaid today. Invoice balances use all recorded payments and credits.</p>
+  <div class="finance-table"><table class="fin-detail-table">
+    <thead><tr><th scope="col">Customer / site</th><th scope="col">Invoice</th><th scope="col" class="fin-money">Invoice total</th><th scope="col" class="fin-money">Paid to date</th><th scope="col" class="fin-money">Credits to date</th><th scope="col" class="fin-money">Still owed</th></tr></thead>
+    <tbody>{% for item in records %}
+    <tr>
+      <td><strong>{{ item.company.name }}</strong><small>{{ item.region.name }} · {{ item.job.site.name }}</small></td>
+      <td>{% url 'admin:web_invoice_change' item.pk as invoice_link %}{% if invoice_link %}<a href="{{ invoice_link }}">{{ item.number }}</a>{% else %}{{ item.number }}{% endif %}<small>Issued {{ item.issue_date|date:"d M Y" }}</small><small>Job {{ item.job_id }} · Due {{ item.due_date|date:"d M Y" }}</small>{% if not item.billed_in_period %}<small>Issued outside selected dates</small>{% endif %}</td>
+      <td class="fin-money">{{ item.currency }} {{ item.total|floatformat:"2g" }}{% if item.tax_amount %}<small>Includes tax {{ item.tax_amount|floatformat:"2g" }}</small>{% endif %}</td>
+      <td class="fin-money">{{ item.currency }} {{ item.total_paid|floatformat:"2g" }}{% if item.period_paid != item.total_paid %}<small>In selected dates: {{ item.period_paid|floatformat:"2g" }}</small>{% endif %}</td>
+      <td class="fin-money">{{ item.currency }} {{ item.total_credited|floatformat:"2g" }}{% if item.period_credited != item.total_credited %}<small>In selected dates: {{ item.period_credited|floatformat:"2g" }}</small>{% endif %}</td>
+      <td class="fin-money"><strong>{{ item.currency }} {{ item.current_balance|floatformat:"2g" }}</strong>{% if item.overdue %}<small class="fin-flag fin-flag-due">Overdue</small>{% elif item.current_balance == 0 %}<small class="fin-flag fin-flag-ok">Settled</small>{% elif item.current_balance < 0 %}<small class="fin-flag fin-flag-due">Review credit balance</small>{% else %}<small class="fin-flag">Unpaid balance</small>{% endif %}</td>
+    </tr>
+    {% empty %}<tr><td colspan="6">No matching issued or outstanding invoices.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% elif section == "payments" %}
+  <h3>Actual customer payments</h3><p class="fin-table-note">Posted payments received during the selected dates. Voided payments and void invoices are excluded.</p>
+  <div class="finance-table"><table class="fin-detail-table"><thead><tr><th scope="col">Received date</th><th scope="col">Customer</th><th scope="col">Invoice</th><th scope="col">Payment</th><th scope="col" class="fin-money">Amount received</th></tr></thead><tbody>
+  {% for item in records %}<tr>
+    <td>{{ item.regional_date|date:"d M Y" }}</td>
+    <td><strong>{{ item.invoice.company.name }}</strong><small>{{ item.invoice.region.name }}</small></td>
+    <td>{% url 'admin:web_invoice_change' item.invoice_id as link %}{% if link %}<a href="{{ link }}">{{ item.invoice.number }}</a>{% else %}{{ item.invoice.number }}{% endif %}</td>
+    <td>{% url 'admin:web_payment_change' item.pk as link %}{% if link %}<a href="{{ link }}">Payment #{{ item.pk }}</a>{% else %}Payment #{{ item.pk }}{% endif %}<small>{{ item.get_method_display }}{% if item.transaction_reference %} · {{ item.transaction_reference }}{% endif %}</small></td>
+    <td class="fin-money"><strong>{{ item.invoice.currency }} {{ item.amount|floatformat:"2g" }}</strong></td>
+  </tr>{% empty %}<tr><td colspan="5">No posted customer payments in the selected dates.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% elif section == "credits" %}
+  <h3>Credits given to customers</h3><p class="fin-table-note">Credit notes issued during the selected dates. Credits reduce customer bills; they are not cash receipts.</p>
+  <div class="finance-table"><table class="fin-detail-table"><thead><tr><th scope="col">Date</th><th scope="col">Customer</th><th scope="col">Invoice</th><th scope="col">Credit note / reason</th><th scope="col" class="fin-money">Amount credited</th></tr></thead><tbody>
+  {% for item in records %}<tr>
+    <td>{{ item.regional_date|date:"d M Y" }}</td>
+    <td><strong>{{ item.invoice.company.name }}</strong><small>{{ item.invoice.region.name }}</small></td>
+    <td>{% url 'admin:web_invoice_change' item.invoice_id as link %}{% if link %}<a href="{{ link }}">{{ item.invoice.number }}</a>{% else %}{{ item.invoice.number }}{% endif %}</td>
+    <td>{% url 'admin:web_creditnote_change' item.pk as link %}{% if link %}<a href="{{ link }}">{{ item.number }}</a>{% else %}{{ item.number }}{% endif %}<small>{{ item.reason }}</small></td>
+    <td class="fin-money"><strong>{{ item.invoice.currency }} {{ item.amount|floatformat:"2g" }}</strong></td>
+  </tr>{% empty %}<tr><td colspan="5">No credit notes in the selected dates.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% elif section == "expenses" %}
+  <h3>Employee expenditure</h3><p class="fin-table-note">Approved, pending and returned expenses incurred during the selected dates. Only approved claims contribute to approved employee costs. Reimbursements are not additional expenses.</p>
+  <div class="finance-table"><table class="fin-detail-table"><thead><tr><th scope="col">Employee</th><th scope="col">Expense / date</th><th scope="col">Purpose</th><th scope="col">Funding</th><th scope="col">Status</th><th scope="col" class="fin-money">Amount</th></tr></thead><tbody>
+  {% for item in records %}<tr>
+    <td><strong>{{ item.employee.employee_id }}</strong>{% if item.employee.user.get_full_name %}<small>{{ item.employee.user.get_full_name }}</small>{% endif %}<small>{{ item.region.name }}</small></td>
+    <td><a href="{% url 'finance:detail' item.pk %}">{{ item }}</a><small>{{ item.incurred_on|date:"d M Y" }}</small>{% if item.reference %}<small>{{ item.reference }}</small>{% endif %}</td>
+    <td><strong>{{ item.get_category_display }}</strong><small>{{ item.description }}</small>{% if item.job_equipment %}<small>{{ item.job_equipment.job.company.name }} · {{ item.job_equipment.reference }}</small>{% else %}<small>General business expense</small>{% endif %}{% if item.vehicle_number %}<small>Vehicle: {{ item.vehicle_number }}</small>{% endif %}</td>
+    <td>{{ item.get_funding_display }}</td>
+    <td><span class="fin-flag {% if item.status == 'approved' %}fin-flag-ok{% else %}fin-flag-wait{% endif %}">{{ item.get_status_display }}</span></td>
+    <td class="fin-money"><strong>{{ item.currency }} {{ item.amount|floatformat:"2g" }}</strong></td>
+  </tr>{% empty %}<tr><td colspan="6">No matching approved, pending or returned expenses.</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p><a href="{% url 'finance:approvals' %}?status=all">Open complete expense history →</a></p>
+  {% elif section == "charges" %}
+  <h3>Service charges awaiting invoice</h3><p class="fin-table-note">Published charges not settled offline or included in an issued invoice. These are current amounts across all dates, not outstanding invoice balances.</p>
+  <div class="finance-table"><table class="fin-detail-table"><thead><tr><th scope="col">Customer</th><th scope="col">Service</th><th scope="col">Charge / published date</th><th scope="col">Invoice status</th><th scope="col" class="fin-money">Charge amount</th></tr></thead><tbody>
+  {% for item in records %}<tr>
+    <td><strong>{{ item.job_equipment.job.company.name }}</strong><small>{{ item.job_equipment.job.region.name }}</small></td>
+    <td>{% url 'admin:web_jobequipment_change' item.job_equipment_id as link %}{% if link %}<a href="{{ link }}">{{ item.job_equipment.reference }}</a>{% else %}{{ item.job_equipment.reference }}{% endif %}<small>Job {{ item.job_equipment.job_id }}</small></td>
+    <td>{% url 'admin:web_pendingservicecharge_change' item.pk as link %}{% if link %}<a href="{{ link }}">Charge #{{ item.pk }}</a>{% else %}Charge #{{ item.pk }}{% endif %}<small>{{ item.description }}</small><small>{{ item.regional_date|date:"d M Y" }}</small></td>
+    <td>{% if item.invoice_line %}{% url 'admin:web_invoice_change' item.invoice_line.invoice_id as link %}<span class="fin-flag fin-flag-wait">{% if item.invoice_line.invoice.status == 'void' %}Previous invoice void{% else %}Draft invoice{% endif %}</span>{% if link %}<small><a href="{{ link }}">Open invoice</a></small>{% endif %}{% else %}<span class="fin-flag fin-flag-wait">Not invoiced</span>{% endif %}</td>
+    <td class="fin-money"><strong>{{ item.job_equipment.job.region.currency }} {{ item.amount|floatformat:"2g" }}</strong></td>
+  </tr>{% empty %}<tr><td colspan="5">No published charges awaiting invoice.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% endif %}
+  <div class="finance-pages fin-overview-pages">
+    <span>{{ records.paginator.count }} record{{ records.paginator.count|pluralize }}</span>
+    {% if records.has_previous %}<a href="?{{ filter_query }}&amp;section={{ section }}&amp;page={{ records.previous_page_number }}#finance-records">Previous</a>{% endif %}
+    <span>Page {{ records.number }} of {{ records.paginator.num_pages }}</span>
+    {% if records.has_next %}<a href="?{{ filter_query }}&amp;section={{ section }}&amp;page={{ records.next_page_number }}#finance-records">Next</a>{% endif %}
+  </div>
+</section>
+<p class="fin-overview-note">This overview tracks billing, actual customer payments and approved employee expenses. For confirmed earned revenue and all recorded costs, open <a href="{% url 'finance:desk' %}">Profit &amp; loss</a>.</p>
+{% endif %}
+</div>
 {% endblock %}

@@ -1,19 +1,42 @@
 {% extends "finance/base.html" %}
 {% block finance_content %}
-<section class="finance-panel">
+<section class="finance-panel fin-claim-list">
 <form method="get" class="finance-filter">
 <label for="status">Status</label><select id="status" name="status"><option value="all">All statuses</option>
 {% for key,label in states %}<option value="{{ key }}" {% if key == selected %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 <button type="submit">Filter</button>
 </form>
-<div class="finance-table"><table>
-<thead><tr><th>Expense</th>{% if queue %}<th>Employee</th>{% endif %}<th>Category</th><th>Expense date</th><th>Region</th><th>Amount</th><th>Status</th></tr></thead>
-<tbody>{% for expense in pagination %}
-<tr><td><a href="{% url 'finance:detail' expense.pk %}">{{ expense }}</a></td>
-{% if queue %}<td>{{ expense.employee.employee_id }}</td>{% endif %}
-<td>{{ expense.get_category_display }}</td><td>{{ expense.incurred_on }}</td><td>{{ expense.region.name }}</td>
-<td>{{ expense.currency }} {{ expense.amount }}</td><td>{{ expense.get_status_display }}</td></tr>
-{% empty %}<tr><td colspan="7">No expenses match this filter.</td></tr>{% endfor %}</tbody></table></div>
+{% if queue %}<p class="fin-help">Read the reason and payment details here. Open the expense to verify receipts and make a decision.</p>{% endif %}
+<div class="fin-claim-cards">
+{% for expense in pagination %}
+<article class="fin-expense-card">
+  <header class="fin-expense-head">
+    <div>
+      <a class="fin-expense-ref" href="{% url 'finance:detail' expense.pk %}">{{ expense }}</a>
+      <strong>{{ expense.get_category_display }}{% if expense.subcategory %} · {{ expense.subcategory.name }}{% endif %}</strong>
+      {% if queue %}<span>{{ expense.employee.employee_id }} · {% firstof expense.employee.user.get_full_name expense.employee.user.email %}</span>{% endif %}
+      <span>{{ expense.region.name }} · {{ expense.incurred_on|date:"d M Y" }}</span>
+    </div>
+    <div class="fin-expense-total">
+      <strong>{{ expense.currency }} {{ expense.amount }}</strong>
+      <span class="fin-expense-status" data-status="{{ expense.status }}">{{ expense.get_status_display }}</span>
+    </div>
+  </header>
+  <div class="fin-expense-purpose"><strong>Reason for expense</strong><p>{{ expense.description }}</p></div>
+  <dl class="fin-expense-facts">
+    {% if expense.vehicle_number or expense.vehicle %}<div><dt>Vehicle</dt><dd>{% if expense.vehicle %}{{ expense.vehicle }}{% else %}{{ expense.vehicle_number }}{% endif %}</dd></div>{% endif %}
+    {% if expense.vendor %}<div><dt>Shop / provider</dt><dd>{{ expense.vendor }}</dd></div>{% endif %}
+    {% if expense.job_equipment %}<div><dt>Related job</dt><dd>{{ expense.job_equipment.reference }} · {{ expense.job_equipment.job.company.name }} · {{ expense.job_equipment.job.site.name }}</dd></div>{% endif %}
+    {% if expense.litres is not None or expense.odometer is not None %}<div><dt>Vehicle details</dt><dd>{% if expense.litres is not None %}{{ expense.litres }} litres{% endif %}{% if expense.litres is not None and expense.odometer is not None %} · {% endif %}{% if expense.odometer is not None %}Odometer: {{ expense.odometer }}{% endif %}</dd></div>{% endif %}
+    <div><dt>Who paid?</dt><dd>{{ expense.get_funding_display }} · {{ expense.get_payment_method_display }}</dd></div>
+    <div><dt>Receipt</dt><dd>{% if expense.current_receipt_count %}{{ expense.current_receipt_count }} attached{% else %}<strong>No receipt attached</strong>{% if expense.missing_receipt_reason %}<br>{{ expense.missing_receipt_reason }}{% endif %}{% endif %}</dd></div>
+    {% if expense.breakdown %}<div><dt>Extra cost details</dt><dd>{{ expense.breakdown }}</dd></div>{% endif %}
+  </dl>
+  {% if expense.review_reason %}<p class="fin-expense-review"><strong>Review note:</strong> {{ expense.review_reason }}</p>{% endif %}
+  <footer><a class="finance-action" href="{% url 'finance:detail' expense.pk %}">{% if queue and expense.status == "pending" %}Review expense{% else %}View expense{% endif %}</a></footer>
+</article>
+{% empty %}<p>No expenses match this filter.</p>{% endfor %}
+</div>
 <div class="finance-pages">
 {% if pagination.has_previous %}<a href="?status={{ selected|default:'all' }}&amp;page={{ pagination.previous_page_number }}">Previous</a>{% endif %}
 Page {{ pagination.number }} of {{ pagination.paginator.num_pages }}

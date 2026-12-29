@@ -1,10 +1,11 @@
 from datetime import date
+from urllib.parse import urlencode
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.core.paginator import Paginator
 from django.db import IntegrityError
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -14,7 +15,7 @@ from . import access, services
 from .forms import ClaimForm, ReviewForm, ReimbursementForm, region_today
 from .models import Expense, Receipt
 from web.models import Region
-from .reporting import overview_rows, regions_for
+from .reporting import overview_rows, overview_records, OVERVIEW_SECTIONS, regions_for
 
 
 def page(request, template, title, **context):
@@ -35,8 +36,8 @@ def page(request, template, title, **context):
 
 
 class OverviewFilter(forms.Form):
-    start = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
-    end = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    start = forms.DateField(widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
+    end = forms.DateField(widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
     region = forms.ModelChoiceField(
         queryset=Region.objects.none(),
         required=False,
@@ -61,16 +62,36 @@ class OverviewFilter(forms.Form):
 def overview(request):
     access.require_manager(request.user)
     today = timezone.localdate()
-    data = request.GET or {"start": today.replace(day=1), "end": today}
+    data = request.GET.copy()
+    if "start" not in data:
+        data["start"] = today.replace(day=1).isoformat()
+    if "end" not in data:
+        data["end"] = today.isoformat()
     form = OverviewFilter(data, user=request.user)
+    section = request.GET.get("section", "billing")
+    if section not in dict(OVERVIEW_SECTIONS):
+        section = "billing"
     rows = []
+    records = None
+    filter_query = ""
+    region_label = ""
+    period_start = period_end = None
     if form.is_valid():
         selected = form.cleaned_data["region"]
-        rows = overview_rows(
-            request.user,
-            form.cleaned_data["start"],
-            form.cleaned_data["end"],
-            selected.pk if selected else None,
+        region_id = selected.pk if selected else None
+        period_start, period_end = form.cleaned_data["start"], form.cleaned_data["end"]
+        rows = overview_rows(request.user, period_start, period_end, region_id)
+        records = overview_records(
+            request.user, period_start, period_end, region_id, section,
+            request.GET.get("page", 1),
+        )
+        filter_query = urlencode({
+            "start": period_start.isoformat(), "end": period_end.isoformat(),
+            "region": region_id or "",
+        })
+        region_label = selected.name if selected else (
+            "All permitted regions" if request.user.employee.global_scope
+            else request.user.employee.region.name
         )
     count = (
         access.manager_expenses(request.user)
@@ -84,6 +105,13 @@ def overview(request):
         form=form,
         rows=rows,
         pending_count=count,
+        section=section,
+        sections=OVERVIEW_SECTIONS,
+        records=records,
+        period_start=period_start,
+        period_end=period_end,
+        region_label=region_label,
+        filter_query=filter_query,
     )
 
 
@@ -93,9 +121,12 @@ def list_expenses(request, rows, title, manager=False):
         rows = rows.filter(status=state)
     elif state:
         state = ""
-    rows = rows.select_related("employee", "region", "job_equipment").order_by(
-        "-created_at", "-pk"
-    )
+    rows = rows.select_related(
+        "employee__user", "region", "subcategory", "vehicle",
+        "job_equipment__job__company", "job_equipment__job__site",
+    ).annotate(
+        current_receipt_count=Count("receipts", filter=Q(receipts__current=True))
+    ).order_by("-created_at", "-pk")
     pagination = Paginator(rows, 25).get_page(request.GET.get("page"))
     return page(
         request,

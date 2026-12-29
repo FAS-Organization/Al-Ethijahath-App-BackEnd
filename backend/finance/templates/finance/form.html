@@ -1,13 +1,63 @@
 {% extends "finance/base.html" %}
 {% load static %}
-{% block extrahead %}{{ block.super }}<script defer src="{% static 'finance/receipt-preview.js' %}"></script>{% endblock %}
+{% block extrahead %}{{ block.super }}
+<script defer src="{% static 'finance/receipt-preview.js' %}"></script>
+<script defer src="{% static 'finance/claim-form.js' %}"></script>
+{% endblock %}
 {% block finance_content %}
-<section class="finance-panel finance-form">
+<section class="finance-panel finance-form fin-claim">
 <p>Currency: <strong>{{ currency }}</strong>. Your employee and region are taken from your staff profile.</p>
 {% if correction %}<div class="finance-warning"><strong>Manager requested correction:</strong> {{ correction }}</div>{% endif %}
-<p>Use the actual expense date and amount. Enter a receipt or explain why you cannot provide one. If a receipt was attached previously, leave the upload empty to retain it.</p>
-<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}<div id="finance-receipt-preview" hidden><p>Selected image preview</p><img alt="Selected receipt image" style="max-width:100%;max-height:320px"></div>
-<button type="submit">Submit for review</button>
-<a href="{% url 'finance:my_expenses' %}">Cancel</a>
+<form method="post" enctype="multipart/form-data" id="finance-claim-form" data-current-receipt="{% if form.existing_receipt %}yes{% else %}no{% endif %}">
+  {% csrf_token %}
+  {% for hidden in form.hidden_fields %}{{ hidden }}{{ hidden.errors }}{% endfor %}
+  {{ form.non_field_errors }}
+  {% if form.errors %}<p class="fin-help">Check the highlighted fields. If you uploaded a file, select it again before submitting.</p>{% endif %}
+  <fieldset class="fin-claim-group">
+    <legend>What did you pay for?</legend>
+    {% include "finance/claim_field.html" with field=form.category %}
+    <div class="fin-claim-pair">
+      {% include "finance/claim_field.html" with field=form.amount %}
+      {% include "finance/claim_field.html" with field=form.incurred_on %}
+    </div>
+    {% include "finance/claim_field.html" with field=form.description %}
+  </fieldset>
+  <fieldset class="fin-claim-group" id="fin-category-details">
+    <legend>Details for this expense</legend>
+    <div id="fin-category-fields">
+      {% include "finance/claim_field.html" with field=form.subcategory %}
+      {% include "finance/claim_field.html" with field=form.vehicle %}
+      {% include "finance/claim_field.html" with field=form.vehicle_number %}
+      {% include "finance/claim_field.html" with field=form.vendor %}
+      {% include "finance/claim_field.html" with field=form.litres %}
+      {% include "finance/claim_field.html" with field=form.odometer %}
+      {% include "finance/claim_field.html" with field=form.job_equipment %}
+    </div>
+  </fieldset>
+  <fieldset class="fin-claim-group">
+    <legend>Payment</legend>
+    <div class="fin-claim-pair">
+      {% include "finance/claim_field.html" with field=form.funding %}
+      {% include "finance/claim_field.html" with field=form.payment_method %}
+    </div>
+  </fieldset>
+  <fieldset class="fin-claim-group">
+    <legend>Receipt</legend>
+    {% if form.existing_receipt %}<p class="fin-help">Your current receipt will be kept unless you select new files. New files replace the current set.</p>{% endif %}
+    {% include "finance/claim_field.html" with field=form.receipt %}
+    <div id="finance-receipt-preview" hidden><p>Selected image preview</p><img alt="Selected receipt image" style="max-width:100%;max-height:320px"></div>
+    {% include "finance/claim_field.html" with field=form.missing_receipt_reason %}
+  </fieldset>
+  <details class="fin-claim-extra" id="fin-claim-extra" open>
+    <summary>Additional details (optional)</summary>
+    <div id="fin-extra-fields">
+      {% include "finance/claim_field.html" with field=form.breakdown %}
+      {% include "finance/claim_field.html" with field=form.reference %}
+    </div>
+  </details>
+  <div class="fin-claim-actions">
+    <button type="submit">Submit for review</button>
+    <a href="{% url 'finance:my_expenses' %}">Cancel</a>
+  </div>
 </form></section>
 {% endblock %}

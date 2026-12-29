@@ -3,10 +3,27 @@
 <section class="finance-panel">
 {% if inbox %}
 <h2>Recent expense activity</h2>
+<div class="fin-claim-list fin-claim-cards">
 {% for e in events %}
-<p>{{ e.created_at }} · <a href="{% url 'finance:detail' e.expense_id %}">{{ e.expense }}</a> · {{ e.action }} · {{ e.reason }}
-{% if e.snapshot.missing_receipt_reason %} · Missing receipt{% endif %}</p>
-{% empty %}No activity yet.{% endfor %}
+<article class="fin-expense-card">
+  <header class="fin-expense-head">
+    <div><a class="fin-expense-ref" href="{% url 'finance:detail' e.expense_id %}">{{ e.expense }}</a>
+      <strong>{{ e.action|capfirst }} · {{ e.expense.employee.employee_id }} · {% firstof e.expense.employee.user.get_full_name e.expense.employee.user.email %}</strong>
+      <span>{{ e.expense.region.name }} · {{ e.created_at }}</span>
+    </div>
+    {% if e.snapshot.amount %}<div class="fin-expense-total"><strong>{{ e.snapshot.currency }} {{ e.snapshot.amount }}</strong></div>{% endif %}
+  </header>
+  {% if e.snapshot.description %}<div class="fin-expense-purpose"><strong>Reason for expense</strong><p>{{ e.snapshot.description }}</p></div>{% endif %}
+  {% if e.reason or e.snapshot.missing_receipt_reason %}
+  <div class="fin-expense-facts">
+    {% if e.reason %}<div><strong>Review note</strong><p>{{ e.reason }}</p></div>{% endif %}
+    {% if e.snapshot.missing_receipt_reason %}<div><strong>No receipt attached at this stage</strong><p>{{ e.snapshot.missing_receipt_reason }}</p></div>{% endif %}
+  </div>
+  {% endif %}
+  <footer><a class="finance-action" href="{% url 'finance:detail' e.expense_id %}">View expense</a></footer>
+</article>
+{% empty %}<p>No activity yet.</p>{% endfor %}
+</div>
 {% else %}
 <h2>Select a region</h2>
 <p>Each statement uses one currency. Review the underlying records before relying on a total.</p>
