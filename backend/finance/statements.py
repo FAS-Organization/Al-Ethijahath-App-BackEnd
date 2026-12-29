@@ -167,6 +167,8 @@ def statement(user, region, start, end):
     groups = defaultdict(lambda: defaultdict(lambda: ZERO))
     monthly = defaultdict(lambda: defaultdict(lambda: ZERO))
 
+    job_rows = {}
+
     def line(
         date,
         ref,
@@ -193,6 +195,7 @@ def statement(user, region, start, end):
         if company:
             targets.append(f"Customer {company.pk} · {company.name}")
         if job and not rental:
+            job_rows[job.pk] = job.company.name
             targets.extend(
                 [
                     f"Job {job.pk}",
@@ -495,6 +498,22 @@ def statement(user, region, start, end):
                 status,
             ]
         )
+    # Received cash is shown alongside the period contribution, never added to it.
+    receipts = defaultdict(lambda: ZERO)
+    for payment in payments:
+        receipts[payment[2]] += payment[4]
+    for job_id, name in w.ServiceJob.objects.filter(
+        region=region, pk__in=receipts
+    ).values_list("pk", "company__name"):
+        job_rows[job_id] = name
+    job_summary = []
+    for job_id, company_name in sorted(job_rows.items()):
+        part = groups[f"Job {job_id}"]
+        gross = part["Revenue"] - part["Direct"]
+        job_summary.append([
+            f"Job {job_id}", company_name, receipts[job_id], part["Revenue"],
+            part["Direct"], gross, margin(gross, part["Revenue"]),
+        ])
     trend = []
     for m, v in sorted(monthly.items()):
         gross = v["Revenue"] - v["Direct"]
@@ -545,6 +564,11 @@ def statement(user, region, start, end):
         summary=summary,
         warnings=sorted(warnings),
         tables=[
+            [
+                "Job profitability · selected dates (provisional)",
+                ["Job", "Customer", "Cash received", "Revenue", "Direct costs", "Gross profit", "Margin"],
+                job_summary,
+            ],
             [
                 "Entered allocations before credit limits",
                 [

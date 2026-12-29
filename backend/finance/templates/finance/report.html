@@ -16,7 +16,7 @@
 {% if data %}
 <section class="finance-panel">
 <h2>{{ data.title }}</h2>
-<p class="finance-warning">Provisional. Only confirmed allocations count as revenue. Missing costs can overstate profit. Check all unrecorded costs and pay periods.</p>
+<p class="finance-warning">Provisional. Revenue includes eligible automatic and manual allocations. Cash received is shown separately. Missing costs can overstate profit. Check all unrecorded costs and pay periods.</p>
 <nav class="finance-nav"><a href="?{% if form %}start={{ form.start.value|date:'Y-m-d'|default:form.start.value }}&amp;end={{ form.end.value|date:'Y-m-d'|default:form.end.value }}&amp;{% endif %}format=pdf">Download PDF</a>
 <a href="?{% if form %}start={{ form.start.value|date:'Y-m-d'|default:form.start.value }}&amp;end={{ form.end.value|date:'Y-m-d'|default:form.end.value }}&amp;{% endif %}format=xlsx">Download Excel</a></nav>
 {% if data.warnings %}<details open><summary>{{ data.warnings|length }} review items</summary><ul>{% for w in data.warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>{% endif %}

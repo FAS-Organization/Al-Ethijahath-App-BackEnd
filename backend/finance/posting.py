@@ -178,7 +178,7 @@ def check(ok, message):
         raise ValidationError(message)
 
 
-def build(region, kind, d, user):
+def build(region, kind, d, user, *, automated=False):
     rows = active(region)
     date = d["date"]
     e = Entry(
@@ -236,6 +236,13 @@ def build(region, kind, d, user):
     if e.source:
         s = e.source
         check(date >= s.date, "Entry precedes its source.")
+        if kind in ("labour", "use") and not automated:
+            auto = rows.filter(kind=kind, source=s, machine=e.machine,
+                               details__automation__isnull=False)
+            if kind == "use" and s.quote_line_id:
+                auto = rows.filter(kind=kind, quote_line_id=s.quote_line_id,
+                                   details__automation__isnull=False)
+            check(not auto.exists(), "Automatic allocation already exists. Review or reverse it first.")
         children = rows.filter(source=s)
         same = children.filter(kind=kind)
         allocated = same.aggregate(s=Sum("amount"))["s"] or ZERO
