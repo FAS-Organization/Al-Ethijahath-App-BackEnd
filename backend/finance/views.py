@@ -16,6 +16,7 @@ from .forms import ClaimForm, ReviewForm, ReimbursementForm, region_today
 from .models import Expense, Receipt, Reimbursement
 from web.models import Region
 from .reporting import overview_rows, overview_records, OVERVIEW_SECTIONS, regions_for
+from .statements import overview_profit_rows
 
 
 def page(request, template, title, **context):
@@ -72,6 +73,8 @@ def overview(request):
     if section not in dict(OVERVIEW_SECTIONS):
         section = "billing"
     rows = []
+    profit_rows = []
+    profit_query = ""
     records = None
     filter_query = ""
     region_label = ""
@@ -81,6 +84,14 @@ def overview(request):
         region_id = selected.pk if selected else None
         period_start, period_end = form.cleaned_data["start"], form.cleaned_data["end"]
         rows = overview_rows(request.user, period_start, period_end, region_id)
+        profit_rows = overview_profit_rows(
+            request.user, period_start, period_end, region_id
+        )
+        # Detailed P&L accepts a shorter date range than the overview.
+        if period_end.year < 9999 and (period_end - period_start).days <= 731:
+            profit_query = urlencode({
+                "start": period_start.isoformat(), "end": period_end.isoformat(),
+            })
         records = overview_records(
             request.user, period_start, period_end, region_id, section,
             request.GET.get("page", 1),
@@ -104,6 +115,8 @@ def overview(request):
         "Financial management",
         form=form,
         rows=rows,
+        profit_rows=profit_rows,
+        profit_query=profit_query,
         pending_count=count,
         section=section,
         sections=OVERVIEW_SECTIONS,

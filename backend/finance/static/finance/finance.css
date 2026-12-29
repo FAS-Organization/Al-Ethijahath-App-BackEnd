@@ -104,3 +104,19 @@
  .fin-claim-list .fin-expense-total {align-items:flex-start;}
  .fin-claim-list .fin-expense-head,.fin-claim-list .fin-expense-purpose,.fin-claim-list .fin-expense-facts {padding:.85rem;}
 }
+
+/* Profit and loss summary: keep static totals distinct from transaction links. */
+.fin-overview .fin-profit-panel .fin-section-head {margin-bottom:1rem;}
+.fin-overview .fin-profit-cards .fin-stat:hover {background:var(--body-bg);outline:none;}
+.fin-overview .fin-profit-cards .fin-result {background:var(--darkened-bg);}
+.fin-overview .fin-profit-cards .fin-result-profit {border-left-color:#26805e;}
+.fin-overview .fin-profit-cards .fin-result-profit strong {color:#176847;}
+.fin-overview .fin-profit-cards .fin-result-loss {border-left-color:#b32836;}
+.fin-overview .fin-profit-cards .fin-result-loss strong {color:var(--error-fg);}
+.fin-overview .fin-profit-cards .fin-result-even {border-left-color:var(--body-quiet-color);}
+.fin-overview .fin-profit-links {display:flex;gap:.5rem 1rem;align-items:center;flex-wrap:wrap;margin:1rem 0 0;}
+.fin-overview .fin-profit-links a {font-weight:600;}
+html[data-theme="dark"] .fin-overview .fin-profit-cards .fin-result-profit strong {color:#79d8ae;}
+@media (prefers-color-scheme:dark) {
+  html[data-theme="auto"] .fin-overview .fin-profit-cards .fin-result-profit strong {color:#79d8ae;}
+}

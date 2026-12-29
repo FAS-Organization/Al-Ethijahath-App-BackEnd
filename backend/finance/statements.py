@@ -16,6 +16,144 @@ def margin(profit, revenue):
     return str(cash(profit * 100 / revenue)) + "%" if revenue else "—"
 
 
+def period_activity(active_rows, claims, start, end, line, warnings):
+    """Feed one calculation of recognized activity to both financial views."""
+    if claims.filter(status__in=["pending", "correction"]).exists():
+        warnings.add("Employee expenses await review.")
+    for x in claims.filter(status="approved").select_related(
+        "employee", "subcategory", "job_equipment__job"
+    ):
+        line(
+            x.incurred_on,
+            str(x),
+            str(x.subcategory or x.get_category_display()),
+            "Direct" if x.job_equipment else "Operating",
+            x.amount,
+            machine=x.job_equipment,
+            vehicle=x.vehicle_number,
+            employee=x.employee,
+        )
+    mapping = {
+        "earned": "Revenue",
+        "use": "Direct",
+        "direct": "Direct",
+        "labour": "Direct",
+        "overhead": "Operating",
+        "payroll": "Operating",
+        "income": "Other income",
+        "other": "Other costs",
+    }
+    for e in active_rows.filter(date__range=(start, end)).select_related(
+        "invoice__job", "machine__job", "contract", "rental__order", "employee", "source"
+    ):
+        amount = e.amount
+        if e.invoice_id:
+            if e.invoice.status != "issued":
+                warnings.add(f"{e.reference} excluded. Invoice is no longer issued.")
+                continue
+            # Allocate the remaining ceiling in chronological order across all periods.
+            previous = (
+                active_rows.filter(invoice=e.invoice)
+                .filter(Q(date__lt=e.date) | Q(date=e.date, pk__lt=e.pk))
+                .aggregate(s=Sum("amount"))["s"]
+                or ZERO
+            )
+            amount = min(e.amount, max(ZERO, cap(e.invoice) - previous))
+            if amount != e.amount:
+                warnings.add(
+                    f"{e.reference} limited after credits. Review earlier periods."
+                )
+        line(
+            e.date,
+            e.reference,
+            e.details.get("category") or e.get_kind_display(),
+            mapping.get(e.kind, "Memo"),
+            amount,
+            e.machine,
+            e.contract,
+            e.rental,
+            e.invoice.job if e.invoice else None,
+            employee=e.employee,
+        )
+        if e.kind == "labour":
+            line(
+                e.source.date,
+                e.reference,
+                "Salary moved to direct costs",
+                "Operating",
+                -amount,
+                employee=e.employee,
+            )
+
+
+def financial_summary(totals):
+    """Keep the calculation of net profit identical for every report."""
+    r = totals["Revenue"]
+    g = r - totals["Direct"]
+    op = g - totals["Operating"]
+    n = op + totals["Other income"] - totals["Other costs"]
+    return [
+        ["Recognized revenue", r],
+        ["Direct costs", totals["Direct"]],
+        ["Gross profit", g],
+        ["Gross margin", margin(g, r)],
+        ["Operating costs", totals["Operating"]],
+        ["Operating profit", op],
+        ["Other income", totals["Other income"]],
+        ["Other costs", totals["Other costs"]],
+        ["Net profit", n],
+        ["Net margin", margin(n, r)],
+    ]
+
+
+def overview_profit_rows(user, start, end, region_id=None):
+    """Summarize permitted regions by currency without building detail reports.
+
+    Reuse the same activity and profit logic as statement(), not invoice receipts
+    or memo entries. Do not convert currencies or read other regions.
+    """
+    regions = regions_for(user)
+    if region_id is not None:
+        regions = regions.filter(pk=region_id)
+    buckets = defaultdict(lambda: defaultdict(lambda: ZERO))
+    region_groups = defaultdict(list)
+    for region in regions:
+        totals = buckets[region.currency]
+        region_groups[region.currency].append(region)
+
+        def collect(date, ref, category, account, value, *args, **kwargs):
+            totals[account] += value
+
+        claims = Expense.objects.filter(
+            region=region, currency=region.currency, incurred_on__range=(start, end)
+        )
+        period_activity(
+            active(region).filter(currency=region.currency),
+            claims, start, end, collect, set(),
+        )
+
+    rows = []
+    for currency, totals in sorted(buckets.items()):
+        summary = dict(financial_summary(totals))
+        net = summary["Net profit"]
+        rows.append(dict(
+            currency=currency,
+            regions=region_groups[currency],
+            revenue=summary["Recognized revenue"],
+            direct=summary["Direct costs"],
+            operating=summary["Operating costs"],
+            other_costs=summary["Other costs"],
+            total_costs=summary["Direct costs"] + summary["Operating costs"] + summary["Other costs"],
+            other_income=summary["Other income"],
+            net=net,
+            has_activity=any(summary[key] for key in (
+                "Recognized revenue", "Direct costs", "Operating costs", "Other costs", "Other income"
+            )),
+            result="profit" if net > ZERO else "loss" if net < ZERO else "even",
+        ))
+    return rows
+
+
 def statement(user, region, start, end):
     region = regions_for(user).get(pk=region.pk)
     currency = region.currency
@@ -93,72 +231,7 @@ def statement(user, region, start, end):
     claims = Expense.objects.filter(
         region=region, currency=currency, incurred_on__range=(start, end)
     )
-    if claims.filter(status__in=["pending", "correction"]).exists():
-        warnings.add("Employee expenses await review.")
-    for x in claims.filter(status="approved").select_related(
-        "employee", "job_equipment__job"
-    ):
-        line(
-            x.incurred_on,
-            str(x),
-            str(x.subcategory or x.get_category_display()),
-            "Direct" if x.job_equipment else "Operating",
-            x.amount,
-            machine=x.job_equipment,
-            vehicle=x.vehicle_number,
-            employee=x.employee,
-        )
-    mapping = {
-        "earned": "Revenue",
-        "use": "Direct",
-        "direct": "Direct",
-        "labour": "Direct",
-        "overhead": "Operating",
-        "payroll": "Operating",
-        "income": "Other income",
-        "other": "Other costs",
-    }
-    for e in active_rows.filter(date__range=(start, end)).select_related(
-        "invoice__job", "machine__job", "contract", "rental__order", "employee"
-    ):
-        amount = e.amount
-        if e.invoice_id:
-            if e.invoice.status != "issued":
-                warnings.add(f"{e.reference} excluded. Invoice is no longer issued.")
-                continue
-            # Allocate the remaining ceiling in chronological order across all periods.
-            previous = (
-                active_rows.filter(invoice=e.invoice)
-                .filter(Q(date__lt=e.date) | Q(date=e.date, pk__lt=e.pk))
-                .aggregate(s=Sum("amount"))["s"]
-                or ZERO
-            )
-            amount = min(e.amount, max(ZERO, cap(e.invoice) - previous))
-            if amount != e.amount:
-                warnings.add(
-                    f"{e.reference} limited after credits. Review earlier periods."
-                )
-        line(
-            e.date,
-            e.reference,
-            e.details.get("category") or e.get_kind_display(),
-            mapping.get(e.kind, "Memo"),
-            amount,
-            e.machine,
-            e.contract,
-            e.rental,
-            e.invoice.job if e.invoice else None,
-            employee=e.employee,
-        )
-        if e.kind == "labour":
-            line(
-                e.source.date,
-                e.reference,
-                "Salary moved to direct costs",
-                "Operating",
-                -amount,
-                employee=e.employee,
-            )
+    period_activity(active_rows, claims, start, end, line, warnings)
     local = ZoneInfo(region.timezone)
     begin = datetime.combine(start, time.min, tzinfo=local)
     stop = datetime.combine(end + timedelta(days=1), time.min, tzinfo=local)
@@ -396,22 +469,7 @@ def statement(user, region, start, end):
                 + ", ".join(sorted(missing))
             )
         month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
-    r = totals["Revenue"]
-    g = r - totals["Direct"]
-    op = g - totals["Operating"]
-    n = op + totals["Other income"] - totals["Other costs"]
-    summary = [
-        ["Recognized revenue", r],
-        ["Direct costs", totals["Direct"]],
-        ["Gross profit", g],
-        ["Gross margin", margin(g, r)],
-        ["Operating costs", totals["Operating"]],
-        ["Operating profit", op],
-        ["Other income", totals["Other income"]],
-        ["Other costs", totals["Other costs"]],
-        ["Net profit", n],
-        ["Net margin", margin(n, r)],
-    ]
+    summary = financial_summary(totals)
     breakdown = []
     for key, v in sorted(groups.items()):
         diff = v["Revenue"] - v["Direct"]

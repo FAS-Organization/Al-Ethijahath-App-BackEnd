@@ -4,7 +4,7 @@
 <section class="finance-panel fin-overview-filter">
   <div class="fin-section-head">
     <div><h2>Financial overview</h2>
-      <p>See customer bills, payments, employee expenses and charges not yet invoiced.</p>
+      <p>See earned revenue, total costs, profit, customer bills and payments.</p>
     </div>
     <a class="finance-action" href="{% url 'finance:desk' %}">View profit &amp; loss →</a>
   </div>
@@ -14,9 +14,42 @@
   </form>
   {% if records != None %}<p class="fin-context"><strong>{{ region_label }}</strong> · {{ period_start|date:"d M Y" }} – {{ period_end|date:"d M Y" }}</p>{% endif %}
 </section>
+{% for p in profit_rows %}
+<section class="finance-panel fin-profit-panel" aria-label="{{ p.currency }} profit and loss summary">
+  <div class="fin-section-head">
+    <div><h2>{{ p.currency }} · Profit &amp; loss summary</h2>
+      <p>During selected dates · Provisional until all revenue and costs are recorded.</p>
+    </div>
+  </div>
+  <div class="fin-overview-cards fin-profit-cards">
+    <div class="fin-stat fin-in">
+      <span>Recognized revenue</span><strong>{{ p.currency }} {{ p.revenue|floatformat:"2g" }}</strong>
+      <small>Confirmed earned revenue, after applicable credits and excluding tax</small>
+    </div>
+    <div class="fin-stat fin-out">
+      <span>Total recognized costs</span><strong>{{ p.currency }} {{ p.total_costs|floatformat:"2g" }}</strong>
+      <small>Direct: {{ p.direct|floatformat:"2g" }} · Operating: {{ p.operating|floatformat:"2g" }} · Other: {{ p.other_costs|floatformat:"2g" }}</small>
+    </div>
+    <div class="fin-stat">
+      <span>Other income</span><strong>{{ p.currency }} {{ p.other_income|floatformat:"2g" }}</strong>
+      <small>Recorded separately from earned customer revenue</small>
+    </div>
+    <div class="fin-stat fin-result fin-result-{{ p.result }}">
+      <span>{% if p.result == "loss" %}Net loss{% else %}Net profit{% endif %}</span><strong>{{ p.currency }} {{ p.net|floatformat:"2g" }}</strong>
+      <small>{% if not p.has_activity %}No recognized activity yet{% else %}{% if p.result == "even" %}Break-even · {% endif %}Revenue + other income − total costs{% endif %}</small>
+    </div>
+  </div>
+  <p class="fin-profit-links"><strong>View detailed profit &amp; loss:</strong>
+    {% for region in p.regions %}
+      <a href="{% url 'finance:report' region.pk %}{% if profit_query %}?{{ profit_query }}{% endif %}">{{ region.name }}</a>
+    {% endfor %}
+  </p>
+  {% if not profit_query %}<p class="fin-table-note">Detailed reports support up to two years. Select a shorter period there to inspect these totals.</p>{% endif %}
+</section>
+{% endfor %}
 {% for r in rows %}
 <section class="finance-panel fin-summary-panel">
-  <h2>{{ r.currency }} · Financial summary</h2>
+  <h2>{{ r.currency }} · Billing and payments</h2>
   <div class="fin-summary-label">During selected dates</div>
   <div class="fin-overview-cards">
     <a class="fin-stat fin-in" href="?{{ filter_query }}&amp;section=payments#finance-records">
@@ -132,7 +165,7 @@
     {% if records.has_next %}<a href="?{{ filter_query }}&amp;section={{ section }}&amp;page={{ records.next_page_number }}#finance-records">Next</a>{% endif %}
   </div>
 </section>
-<p class="fin-overview-note">This overview tracks billing, actual customer payments and approved employee expenses. For confirmed earned revenue and all recorded costs, open <a href="{% url 'finance:desk' %}">Profit &amp; loss</a>.</p>
+<p class="fin-overview-note">Billing and payments are separate from earned revenue and profit. To review the full calculation, open <a href="{% url 'finance:desk' %}">Profit &amp; loss</a>.</p>
 {% endif %}
 </div>
 {% endblock %}
