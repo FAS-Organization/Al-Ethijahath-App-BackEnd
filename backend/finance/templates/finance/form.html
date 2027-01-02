@@ -24,7 +24,7 @@
     {% include "finance/claim_field.html" with field=form.description %}
   </fieldset>
   <fieldset class="fin-claim-group" id="fin-category-details">
-    <legend>Details for this expense</legend>
+    <legend>Expense details</legend>
     <div id="fin-category-fields">
       {% include "finance/claim_field.html" with field=form.subcategory %}
       {% include "finance/claim_field.html" with field=form.vehicle %}
@@ -47,14 +47,14 @@
   </fieldset>
   <output id="claim-estimate" class="fin-cost-note" data-currency="{{ currency }}"></output>
   <fieldset class="fin-claim-group">
-    <legend>Payment</legend>
+    <legend>Who covered the cost?</legend>
     <div class="fin-claim-pair">
       {% include "finance/claim_field.html" with field=form.funding %}
       {% include "finance/claim_field.html" with field=form.payment_method %}
     </div>
   </fieldset>
   <fieldset class="fin-claim-group">
-    <legend>Receipt</legend>
+    <legend>Proof of purchase</legend>
     {% if form.existing_receipt %}<p class="fin-help">Your current receipt will be kept unless you select new files. New files replace the current set.</p>{% endif %}
     {% include "finance/claim_field.html" with field=form.receipt %}
     <div id="finance-receipt-preview" hidden></div>

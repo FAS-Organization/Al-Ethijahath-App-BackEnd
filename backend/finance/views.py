@@ -28,6 +28,7 @@ def page(request, template, title, **context):
         "finance/" + template,
         {
             **admin.site.each_context(request),
+            "is_nav_sidebar_enabled": False,
             "title": title,
             "finance_manager": access.is_manager(request.user),
             "finance_submit": access.can_submit(request.user),

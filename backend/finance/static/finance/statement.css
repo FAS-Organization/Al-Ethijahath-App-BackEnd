@@ -97,3 +97,23 @@
   .pl-table .finance-table { max-height: none; overflow: visible; }
   .pl-cards .pl-primary, .pl-primary strong, .pl-primary small { background: white; color: black; }
 }
+
+.pl-side { min-width: 0; }
+.pl-links .pl-download { background: #821a2a; color: white; border-color: transparent; }
+.finance-shell .pl-more > summary { margin: 0; font-size: 1.1rem; }
+.finance-shell .pl-more[open] > summary { margin-bottom: 1rem; }
+.pl-vat div:nth-child(3) { font-weight: normal; font-size: .9rem; }
+.pl-vat div:last-child { font-size: 1rem; color: inherit; font-weight: bold; padding: .7rem 0; }
+@media (min-width: 360px) and (max-width: 500px) {
+  .pl-cards { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+  .pl-cards > div { padding: .75rem; gap: .4rem; }
+  .pl-cards strong { font-size: 1.14rem; }
+}
+@media (max-width: 600px) {
+  .pl-toolbar .pl-links { display: grid; grid-template-columns: repeat(2,1fr); }
+  .pl-toolbar .finance-filter { gap: .6rem; }
+  .pl-toolbar .finance-filter p { flex: 1 1 7rem; min-width: 0; }
+  .pl-toolbar input { min-width: 0; max-width: 100%; box-sizing: border-box; min-height: 40px; }
+  .pl-toolbar .finance-filter button { width: 100%; }
+  .pl-report .pl-links a { flex: 1 1 7rem; text-align: center; }
+}

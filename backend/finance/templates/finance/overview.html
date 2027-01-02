@@ -58,7 +58,7 @@
     </a>
     <a class="fin-stat" href="?{{ filter_query }}&amp;section=billing#finance-records">
       <span>Invoices issued</span><strong>{{ r.currency }} {{ r.billed|floatformat:"2g" }}</strong>
-      <small>Before tax: {{ r.billed_ex_tax|floatformat:"2g" }} · Tax: {{ r.tax|floatformat:"2g" }}</small>
+      <small>Before credits · Excluding VAT {{ r.billed_ex_tax|floatformat:"2g" }} · Invoice VAT {{ r.tax|floatformat:"2g" }}</small>
     </a>
     <a class="fin-stat" href="?{{ filter_query }}&amp;section=credits#finance-records">
       <span>Credits given to customers</span><strong>{{ r.currency }} {{ r.credits|floatformat:"2g" }}</strong>

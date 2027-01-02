@@ -139,3 +139,29 @@ class Accuracy(Fixtures, TestCase):
         self.assertContains(self.client.post(url, submit), "POSTED")
         self.client.post(url, submit)
         self.assertEqual(Entry.objects.count(), 1)
+
+    def test_statement_vat_uses_latest_review_and_credit_issue_period(self):
+        from .presentation import VAT
+
+        credit = self.credit()
+
+        def figures(day):
+            report = statement(self.manager, self.r, day, day)
+            return dict(next(rows for name, _, rows in report["tables"] if name == VAT))
+
+        self.assertEqual(figures(self.today)["Adjusted VAT"], "Pending review")
+        for value in (10, 15):
+            CreditTaxReview.objects.create(credit=credit, tax=value, actor=self.manager, reason="Verified")
+        self.assertEqual(figures(self.today)["Adjusted VAT"], 135)
+        w.CreditNote.objects.filter(pk=credit.pk).update(issued_at=timezone.now() - timedelta(days=1))
+        self.assertEqual(figures(self.today)["Adjusted VAT"], 150)
+        self.assertEqual(figures(self.today - timedelta(days=1))["Adjusted VAT"], -15)
+
+    def test_summary_export_scope(self):
+        path = self.url("report", region_id=self.r.pk)
+        self.client.force_login(self.manager)
+        self.assertContains(self.client.get(path), "Summary PDF")
+        self.assertEqual(self.client.get(path, {"format": "summary"})["Content-Type"], "application/pdf")
+        for user in (self.tech, self.other_manager):
+            self.client.force_login(user)
+            self.assertIn(self.client.get(path, {"format": "summary"}).status_code, (403, 404))

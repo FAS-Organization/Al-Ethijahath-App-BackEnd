@@ -9,7 +9,8 @@ from django.db.models import Q
 from web import models as w
 from .models import Expense, Entry, Vehicle, plate_key
 from .posting import active, cash, ZERO
-from .accuracy import credit_balance
+from .accuracy import credit_balance, reviewed_credits
+from .presentation import VAT, vat_rows
 from .reporting import overview_rows, regions_for
 
 
@@ -536,6 +537,11 @@ def statement(user, region, start, end):
         for k, v in row.items()
         if k != "currency"
     ]
+    credits = reviewed_credits().filter(
+        invoice__region=region, invoice__currency=currency, invoice__status="issued",
+        issued_at__gte=begin, issued_at__lt=stop,
+    ).values_list("invoice__tax_amount", "verified_tax")
+    vat = vat_rows(dict(billing).get("Tax", ZERO), credits)
     audit = [
         [
             str(e.date),
@@ -545,7 +551,7 @@ def statement(user, region, start, end):
             e.amount,
             e.actor_id,
             str(e.created)[:19],
-            str(e.details),
+            e.details,
         ]
         for e in journal.order_by("date", "pk")
     ]
@@ -607,6 +613,7 @@ def statement(user, region, start, end):
                 ["Date", "Reference", "Category", "Account", "Amount", "Allocation"],
                 sorted(transactions),
             ],
+            [VAT, ["Metric", "Value"], vat],
             ["Billing and current balances", ["Metric", "Value"], billing],
             [
                 "Issued in period or still open · balances today",
