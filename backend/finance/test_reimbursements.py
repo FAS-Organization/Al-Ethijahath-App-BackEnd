@@ -206,7 +206,6 @@ class ReimbursementMigrationTests(ReimbursementFixtures, TransactionTestCase):
     def test_0005_preserves_old_payment(self):
         expense = self.approved_claim()
         old = [("finance", "0004_alert_policy")]
-        new = [("finance", "0005_reimbursement_payment_method")]
         executor = MigrationExecutor(connection)
         executor.migrate(old)
         try:
@@ -217,7 +216,7 @@ class ReimbursementMigrationTests(ReimbursementFixtures, TransactionTestCase):
             )
             payment_pk = payment.pk
         finally:
-            MigrationExecutor(connection).migrate(new)
+            MigrationExecutor(connection).migrate(executor.loader.graph.leaf_nodes())
         saved = Reimbursement.objects.get(pk=payment_pk)
         self.assertEqual(saved.reference, "QA-OLD-REFERENCE")
         self.assertEqual(saved.payment_method, "legacy")

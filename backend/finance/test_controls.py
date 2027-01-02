@@ -28,7 +28,13 @@ class Controls(Fixtures, TestCase):
             amount=25,
             date=self.old,
         )
-        ev = change_period(self.manager, self.r, self.old, True, "reviewed")
+        with self.assertRaisesMessage(ValidationError, "Record payroll"):
+            change_period(self.manager, self.r, self.old, True, "reviewed")
+        from web.models import EmployeeProfile
+        codes = EmployeeProfile.objects.filter(region=self.r, user__is_active=True).values_list(
+            "employee_id", flat=True)
+        ev = change_period(self.manager, self.r, self.old, True, "Before hiring", exemptions=codes)
+        self.assertIn("Payroll exemptions", str(ev.report))
         self.create_entry("reverse", "LATE", False, source=x.pk)
         self.create_entry(
             "overhead",

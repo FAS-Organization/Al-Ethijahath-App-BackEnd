@@ -294,12 +294,12 @@ class Workspace(Fixtures, TestCase):
             "earned", "RENT", invoice=self.invoice.pk, rental=line.pk, amount=200
         )
         self.create_entry(
-            "earned", "AMC", invoice=self.invoice.pk, contract=contract.pk, amount=100
+            "earned", "AMC", False, invoice=self.invoice.pk, contract=contract.pk, amount=100
         )
         self.create_entry(
             "direct", "AMC-COST", contract=contract.pk, amount=150, supplier="DEMO"
         )
-        self.assertEqual(self.summary()["Gross profit"], 150)
+        self.assertEqual(self.summary()["Gross profit"], 50)
 
     def test_vehicle_and_multiple_proofs(self):
         self.client.force_login(self.tech)

@@ -14,7 +14,8 @@ from web import models as w
 from .controls import guard, notify
 from .forms import region_today
 from .models import Entry, Expense
-from .posting import active, build, cap, cash, ZERO
+from .posting import active, build, cash, ZERO
+from .accuracy import approved_amc, credit_balance, machine_limits
 from .reporting import regions_for
 
 
@@ -82,22 +83,51 @@ class Reconcile:
             f"{machine.reference} {self.region.currency} {entry.amount} · {description}"
         )
 
-    def revenue(self, invoice, machine, doc, date):
-        amount = cap(invoice)
+    def revenue(self, invoice, lines, confirmed):
+        ceiling, pending = credit_balance(invoice)
+        rentals = self.rows.filter(invoice=invoice, kind="earned", rental__isnull=False)
+        if rentals.exists() and not pending and sum(x.amount for x in rentals) == ceiling:
+            self.messages.append(f"KEEP {invoice.number} · rental already allocated")
+            return
+        require(not pending, "Confirm credit VAT in Monthly controls.")
+        limits = machine_limits(invoice, lines)
+        require(None not in limits and limits, "Check missing equipment or allocate rental manually.")
+        require(ceiling > ZERO, "No positive amount available.")
+        require(len(limits) == 1 or ceiling == sum(limits.values()),
+                "Allocate mixed-machine credits manually.")
+        plan = {}
+        for key, limit in limits.items():
+            require(key in confirmed, "Awaiting eligible completed work or manual allocation.")
+            machine, doc, date = confirmed[key]
+            for x in lines:
+                if x.job_equipment_id != key:
+                    continue
+                if isinstance(doc, w.InspectionReport):
+                    require(x.category == "service" and not x.quotation_line_id,
+                            "Check inspection-only invoice charges.")
+                if x.quotation_line_id:
+                    quote = x.quotation_line.quotation
+                    require(quote.job_equipment_id == key and quote.status == "approved"
+                            and quote.region_id == self.region.pk and quote.currency == invoice.currency,
+                            "Check quotation links.")
+            amount = min(limit, ceiling)
+            if amount:
+                plan[key] = (amount, machine, doc, max(invoice.issue_date, date))
         prior = self.rows.filter(kind="earned", invoice=invoice)
         if self.history.filter(kind="earned", invoice=invoice).exists():
-            saved = prior.first()
-            if saved and prior.count() == 1 and saved.amount == amount and saved.machine_id == machine.pk:
-                self.messages.append(f"KEEP {invoice.number} · already allocated {amount}")
-                return
-            raise ValidationError("Existing allocation, credit or reversal. Check allocation history.")
-        require(amount > ZERO, "No positive amount available.")
-        require(not (invoice.tax_amount and invoice.amount_credited), "Review tax split on credits.")
-        self.record("earned", f"AUTO-INV-{invoice.pk}", max(invoice.issue_date, date),
-                    machine, f"Service revenue {invoice.number}", dict(
-                        document=doc._meta.model_name, document_id=doc.pk, version=doc.version,
-                        invoice=invoice.pk, ceiling=str(amount)),
-                    invoice=invoice, amount=amount)
+            require(prior.count() == len(plan) and all(
+                e.machine_id in plan and e.amount == plan[e.machine_id][0]
+                and e.date == plan[e.machine_id][3] for e in prior
+            ) and len({e.machine_id for e in prior}) == len(plan),
+                "Existing allocation, credit or reversal. Check allocation history.")
+            self.messages.append(f"KEEP {invoice.number} · already allocated {ceiling}")
+            return
+        for key, (amount, machine, doc, date) in plan.items():
+            ref = f"AUTO-INV-{invoice.pk}" + (f"-{key}" if len(limits) > 1 else "")
+            label = "AMC" if machine.job.job_type == "amc" else "Service"
+            self.record("earned", ref, date, machine, f"{label} revenue {invoice.number}",
+                        dict(document=doc._meta.model_name, document_id=doc.pk, version=doc.version,
+                             invoice=invoice.pk, ceiling=str(ceiling)), invoice=invoice, amount=amount)
 
     def material(self, item, machine, date):
         q = item.source_line
@@ -106,6 +136,8 @@ class Reconcile:
                 and q.quotation.status == "approved" and not hasattr(q.quotation, "next_version"),
                 "Missing or outdated approved quotation line.")
         require(item.quantity_used > 0, "Confirm quantity used.")
+        require(item.card.work_items.filter(source_line=q).count() == 1,
+                "Repeated part on card. Verify the combined quantity manually.")
         previous = self.history.filter(kind="use", quote_line=q)
         if previous.exists():
             used = self.rows.filter(kind="use", quote_line=q, machine=machine)
@@ -161,8 +193,10 @@ class Reconcile:
                          payroll_amount=str(salary.amount)), source=salary, amount=amount)
 
     def machine(self, machine):
-        require(machine.status == "completed" and not machine.amc_coverage_id,
-                "Wait for completed, non-AMC equipment.")
+        if machine.job.job_type == "amc":
+            approved_amc(machine)
+        else:
+            require(not machine.amc_coverage_id, "Check unexpected AMC coverage.")
         require(machine.equipment.company_id == machine.job.company_id, "Check equipment ownership.")
         card = w.JobCompletionCard.objects.select_for_update().filter(
             job_equipment=machine).order_by("-version").first()
@@ -184,7 +218,8 @@ class Reconcile:
         require(doc.version == 1, "Revised document. Check previous costs and revenue manually.")
         date = self.day(completed)
         if date < self.since:
-            return None
+            # A new invoice can relate to earlier approved work. Do not backfill its costs.
+            return doc, date
         if card:
             for item in card.work_items.select_related("source_line__quotation"):
                 if item.source_line_id and item.source_line.category != "part":
@@ -202,7 +237,7 @@ class Reconcile:
         confirmed = {}
         machines = w.JobEquipment.objects.select_for_update().filter(job=job)
         for machine in machines:
-            if machine.status == "completed" and not machine.amc_coverage_id:
+            if machine.status == "completed":
                 try:
                     result = self.machine(machine)
                     if result:
@@ -214,24 +249,14 @@ class Reconcile:
             status="issued", issue_date__gte=self.since, issue_date__lte=self.today)
         for inv in invoices:
             lines = list(inv.lines.select_for_update())
-            ids = {x.job_equipment_id for x in lines}
-            if len(ids) != 1 or None in ids or sum(x.line_total for x in lines) != inv.subtotal:
-                self.review(inv.number, "Check missing, mixed or inconsistent equipment lines.")
-                continue
-            key = next(iter(ids))
-            if key not in confirmed:
-                self.review(inv.number, "Awaiting eligible completed work or manual allocation.")
-                continue
-            if isinstance(confirmed[key][1], w.InspectionReport) and any(
-                    x.category != "service" or x.quotation_line_id for x in lines):
-                self.review(inv.number, "Check inspection-only invoice charges.")
-                continue
-            if any(x.quotation_line_id and (
-                    x.quotation_line.quotation.job_equipment_id != key or
-                    x.quotation_line.quotation.status != "approved") for x in lines):
-                self.review(inv.number, "Check quotation links.")
-                continue
-            self.attempt(inv.number, self.revenue, inv, *confirmed[key])
+            mark = len(self.messages)
+            try:
+                with transaction.atomic():
+                    self.revenue(inv, lines, confirmed)
+            except ValidationError as exc:
+                # The whole invoice rolled back, including any earlier machine lines.
+                del self.messages[mark:]
+                self.review(inv.number, " ".join(exc.messages))
 
 
 @transaction.atomic
@@ -242,7 +267,7 @@ def reconcile(user, region_id, since, hours=None, apply=False, job_id=None):
         hours = D(str(hours))
         require(hours.is_finite() and D("0.01") <= hours <= 744, "Invalid monthly hours.")
     runner = Reconcile(region, user, since, hours, apply)
-    jobs = w.ServiceJob.objects.filter(region=region, company__region=region, job_type="service",
+    jobs = w.ServiceJob.objects.filter(region=region, company__region=region, job_type__in=["service", "amc"],
             is_historical_import=False).exclude(status="cancelled")
     if job_id is not None:
         jobs = jobs.filter(pk=job_id)

@@ -7,6 +7,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.core.exceptions import ValidationError
 from web import models as w
+from .accuracy import approved_amc, credit_balance, machine_limits
 from .models import Entry, KINDS, Receipt
 from .forms import region_today, validate_file
 from .reporting import regions_for
@@ -26,12 +27,7 @@ def active(region):
 
 
 def cap(invoice):
-    credits = (
-        w.CreditNote.objects.filter(invoice=invoice).aggregate(s=Sum("amount"))["s"]
-        or ZERO
-    )
-    # CreditNote has no separate tax field. Withhold the full credit pending review.
-    return max(ZERO, invoice.total - invoice.tax_amount - credits)
+    return credit_balance(invoice)[0]
 
 
 def money(required=False, places=2):
@@ -134,6 +130,13 @@ class Posting(forms.Form):
                     3 if key == "quantity" else 2,
                 )
             self.fields[key] = field
+        if kind == "earned":
+            self.fields["amount"].required = False
+            self.fields["rental"].label_from_instance = lambda x: (
+                f"RNT-{x.order_id} · {x.order.company.name} · {x.name_snapshot} "
+                f"({x.confirmed_quantity} confirmed, {x.returned_quantity} returned)"
+            )
+            self.fields["rental"].queryset = choices["rental"].select_related("order__company")
         self.order_fields(
             ["date", "reference", "description", *extra, "evidence", "confirm", "token"]
         )
@@ -144,7 +147,7 @@ class Posting(forms.Form):
             "source": "Choose an earlier entry.",
             "machine": "For a direct job cost, select the job equipment.",
             "amount": (
-                "Enter the amount excluding customer tax." if kind == "earned" else ""
+                "Enter the net amount. Leave blank only for a whole invoice earned by one rental line." if kind == "earned" else ""
             ),
         }
         for key, hint in hints.items():
@@ -279,7 +282,9 @@ def build(region, kind, d, user, *, automated=False):
                 )
     if kind == "purchase":
         e.amount = cash(d["quantity"] * d["unit_cost"] + (d["freight"] or ZERO))
+        check(e.amount > ZERO, "Purchase cost rounds to zero.")
         if e.quote_line:
+            check(e.quote_line.category == "part", "Choose a quoted part for an inventory purchase.")
             meta.update(
                 price=str(e.quote_line.unit_price),
                 estimate_unit=str(e.quote_line.internal_unit_cost),
@@ -299,8 +304,36 @@ def build(region, kind, d, user, *, automated=False):
             "Check the issued invoice.",
         )
         check(date >= inv.issue_date, "Choose an earned date on or after issue.")
+        check(inv.company_id == inv.job.company_id and inv.job.region_id == region.pk
+              and inv.company.region_id == region.pk and inv.job.status != "cancelled",
+              "Check invoice customer, job and region.")
+        lines = list(inv.lines.select_for_update())
+        available, pending = credit_balance(inv)
+        check(not pending, "Review credit VAT under Monthly controls first.")
+        prior = rows.filter(kind="earned", invoice=inv)
+        if not (e.machine or e.contract or e.rental) and inv.job.job_type == "service":
+            targets = {x.job_equipment_id for x in lines}
+            if len(targets) == 1 and None not in targets:
+                e.machine = lines[0].job_equipment
+                meta["machine_id"] = e.machine_id
+        if inv.job.job_type == "amc":
+            check(e.machine, "Select the completed AMC job equipment.")
+            card = approved_amc(e.machine)
+            from zoneinfo import ZoneInfo
+            check(date >= card.completed_at.astimezone(ZoneInfo(region.timezone)).date(),
+                  "AMC income cannot precede completion.")
+        else:
+            check(not e.contract, "Choose an issued AMC job invoice for contract income.")
         if e.machine:
-            check(inv.job_id == e.machine.job_id, "Invoice job does not match.")
+            check(inv.job_id == e.machine.job_id and e.machine.equipment.company_id == inv.company_id,
+                  "Invoice equipment does not match.")
+            if lines:
+                limit = machine_limits(inv, lines).get(e.machine_id, ZERO)
+                used_here = prior.filter(machine=e.machine).aggregate(s=Sum("amount"))["s"] or ZERO
+                check(e.amount and used_here + e.amount <= limit,
+                      "Check the selected machine and remaining invoice lines.")
+        elif any(x.job_equipment_id or x.quotation_line_id for x in lines):
+            check(False, "Allocate this invoice to the billed job equipment.")
         if e.contract:
             check(
                 inv.company_id == e.contract.company_id,
@@ -311,9 +344,22 @@ def build(region, kind, d, user, *, automated=False):
                 inv.company_id == e.rental.order.company_id,
                 "Invoice customer does not match.",
             )
-        used = rows.filter(invoice=inv).aggregate(s=Sum("amount"))["s"] or ZERO
+            check(e.rental.confirmed_quantity and e.rental.confirmed_quantity > 0,
+                  "Choose a confirmed rental line with units.")
+            from zoneinfo import ZoneInfo
+            reviewed = e.rental.order.reviewed_at
+            check(reviewed and date >= reviewed.astimezone(ZoneInfo(region.timezone)).date(),
+                  "Rental income cannot precede confirmation.")
+            if e.amount is None:
+                check(lines and not prior.exists() and all(x.category == "other" for x in lines),
+                      "Use a dedicated rental invoice with Other lines and no prior allocations.")
+                machine_limits(inv, lines)
+                e.amount = available
+                meta.update(amount=str(available), basis="Whole rental invoice", lines=[x.pk for x in lines])
+        check(e.amount and e.amount > ZERO, "Enter a positive net amount.")
+        used = prior.aggregate(s=Sum("amount"))["s"] or ZERO
         check(
-            used + e.amount <= cap(inv),
+            used + e.amount <= available,
             "Amount exceeds the remaining invoice value after tax and credits.",
         )
     check(e.amount > 0, "Enter a positive amount.")

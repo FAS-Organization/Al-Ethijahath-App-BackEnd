@@ -1,12 +1,45 @@
 {% extends "finance/base.html" %}
 {% block finance_content %}
 <a class="finance-action" href="{% url 'finance:report' r.pk %}">{{ r }} · Return to report</a>
+<section class="finance-panel finance-form">
+<h2>Service and AMC reconciliation</h2>
+<p>Preview approved work, invoices and actual parts costs. Leave Job ID blank to check this region. Apply records eligible entries and creates alerts for exceptions.</p>
+<form method="post">{% csrf_token %}
+{{ run_form.as_p }}
+<button name="action" value="preview">Preview</button>
+{% if results != None %}
+<ul>{% for row in results %}<li>{{ row }}</li>{% empty %}<li>No eligible activity.</li>{% endfor %}</ul>
+{% if approval and results %}
+<input type="hidden" name="approval" value="{{ approval }}">
+<button name="action" value="apply">Apply reviewed entries</button>
+{% endif %}{% endif %}
+</form></section>
 <section class="finance-panel"><h2>Awaiting confirmation</h2>
 {% for d in drafts %}<form method="post">{% csrf_token %}<input type="hidden" name="key" value="{{ d.pk }}"><a href="{% url 'finance:proposal' r.pk d.pk %}">{{ d.month|date:"F Y" }} · {{ d.schedule.template }} · Review</a> <button name="action" value="skip">Skip this month</button></form>{% empty %}No proposals due.{% endfor %}
 <h2>Monthly schedules</h2>
 {% for s in plans %}<form method="post">{% csrf_token %}<input type="hidden" name="key" value="{{ s.pk }}">{{ s.template }} · Next {{ s.next_month }} <button name="action" value="stop">Stop and discard unposted proposals</button></form>{% empty %}Start a schedule from a salary or operating expense in Latest entries.{% endfor %}</section>
+<section class="finance-panel finance-form">
+<h2>Credit note VAT · {{ r.currency }}</h2>
+<p>Enter the tax included in each credit using the original documents. Enter zero for a tax-free credit. Until reviewed the full credit reduces provisional revenue.</p>
+{% for credit in credits %}
+<details>
+  <summary>{{ credit.invoice.number }} · {{ credit.number }} · {{ credit.amount }} · VAT {{ credit.verified_tax|default_if_none:"awaiting review" }}</summary>
+  <p>{{ credit.reason }} · Original invoice VAT {{ credit.invoice.tax_amount }}</p>
+  <form method="post">{% csrf_token %}
+    <input type="hidden" name="key" value="{{ credit.pk }}">
+    <input type="hidden" name="previous" value="{{ credit.review_id|default_if_none:"0" }}">
+    <label>Included VAT <input type="number" step="0.01" min="0" name="tax" required></label>
+    <label>Source or correction reason <input name="reason" maxlength="300" required></label>
+    <button name="action" value="credit-tax">Record VAT</button>
+  </form>
+</details>
+{% empty %}<p>No issued taxable invoices with credits.</p>{% endfor %}
+<details><summary>Latest 50 reviews</summary>
+{% for row in tax_history %}<p>{{ row.credit.number }} · {{ row.tax }} · {{ row.actor }} · {{ row.recorded }} · {{ row.reason }}</p>{% endfor %}</details>
+</section>
 <section class="finance-panel"><h2>Close or reopen a past month</h2><p>Review the full month and its warnings first. Closing freezes the regional report and blocks finance postings. Operational invoices and payments can still change live reports. Use the archive for the signed-off figures.</p>
-<form method="post">{% csrf_token %}<input type="month" name="month" required aria-label="Month"> <input name="reason" required maxlength="300" placeholder="Reason and review notes"> <button name="action" value="close">Close month</button>{% if request.user.employee.global_scope %} <button name="action" value="open">Reopen month</button>{% endif %}</form>
+<form method="post">{% csrf_token %}<input type="month" name="month" required aria-label="Month"> <label>Exempt employee IDs, comma separated <input name="exemptions"></label>
+<label>Reason and explanation for any exemptions <input name="reason" required maxlength="300"></label> <button name="action" value="close">Close month</button>{% if request.user.employee.global_scope %} <button name="action" value="open">Reopen month</button>{% endif %}</form>
 {% for h in history %}<p>{{ h.month|date:"F Y" }} · {% if h.closed %}<a href="{% url 'finance:archive' h.pk %}">Closed report</a>{% else %}Reopened{% endif %} · {{ h.actor }} · {{ h.recorded }} · {{ h.reason }}</p>{% endfor %}</section>
 <section class="finance-panel"><h2>Salary corrections</h2>{% for v in revisions %}<details><summary>{{ v.salary.reference }} · {{ v.before.amount }} → {{ v.after.amount }} · {{ v.actor }} · {{ v.recorded }}</summary><p>{{ v.reason }}</p><p>Before {{ v.before.details }}</p><p>After {{ v.after.details }}</p></details>{% empty %}No corrections.{% endfor %}</section>
 <section class="finance-panel"><h2>Alert thresholds · {{ r.currency }}</h2><p>The daily check reviews individual claims and monthly approved spending per vehicle. Zero disables that threshold.</p><form method="post">{% csrf_token %}{{ limits.as_p }}<button name="action" value="limits">Save limits</button></form></section>

@@ -8,7 +8,8 @@ from django.db.models import Sum
 from django.db.models import Q
 from web import models as w
 from .models import Expense, Entry, Vehicle
-from .posting import active, cap, cash, ZERO
+from .posting import active, cash, ZERO
+from .accuracy import credit_balance
 from .reporting import overview_rows, regions_for
 
 
@@ -58,7 +59,7 @@ def period_activity(active_rows, claims, start, end, line, warnings):
                 .aggregate(s=Sum("amount"))["s"]
                 or ZERO
             )
-            amount = min(e.amount, max(ZERO, cap(e.invoice) - previous))
+            amount = min(e.amount, max(ZERO, credit_balance(e.invoice)[0] - previous))
             if amount != e.amount:
                 warnings.add(
                     f"{e.reference} limited after credits. Review earlier periods."
@@ -77,7 +78,7 @@ def period_activity(active_rows, claims, start, end, line, warnings):
         )
         if e.kind == "labour":
             line(
-                e.source.date,
+                e.date,
                 e.reference,
                 "Salary moved to direct costs",
                 "Operating",
@@ -406,13 +407,14 @@ def statement(user, region, start, end):
             ]
             or ZERO
         )
-        if inv.issue_date <= end and cap(inv) != earned:
+        ceiling, unverified = credit_balance(inv)
+        if inv.issue_date <= end and ceiling != earned:
             warnings.add(
-                f"{inv.number} · review allocation. Available {cap(inv)}, entered {earned}."
+                f"{inv.number} · review allocation. Available {ceiling}, entered {earned}."
             )
-        if credited and inv.tax_amount:
+        if unverified and inv.issue_date <= end:
             warnings.add(
-                f"{inv.number} · confirm credit tax split. Full credit withheld."
+                f"{inv.number} · confirm credit VAT in Monthly controls. Unverified credits withheld in full."
             )
         if balance or start <= inv.issue_date <= end:
             invoices.append(

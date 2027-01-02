@@ -6,7 +6,7 @@
 {% if kind == 'terms' %}<p>Enter the agreement value and its dates. Terms are for reference only. Record earned income separately against an issued invoice. Split rental terms by quantity and rental period after partial returns.</p>
 {% elif kind == 'purchase' %}<p>Enter actual supplier prices and freight. Only consumed quantities affect profit. Do not re-enter employee claims.</p>
 {% elif kind == 'payroll' %}<p>Choose the first day of the month. Expense includes employer costs. Deductions only reduce take-home pay. Check carefully before saving. Salary records cannot be reversed here.</p>
-{% elif kind == 'earned' %}<p>Enter only the portion earned this period. Check invoice credits and previous allocations first. For rentals, verify the customer, equipment, returned units and actual dates.</p>
+{% elif kind == 'earned' %}<p>Enter only the portion earned this period. Check invoice credits and previous allocations first. For rentals, verify the customer, equipment, returned units and actual dates. For a fully earned invoice dedicated to one rental line, select that line and leave Amount blank to calculate the net income automatically. Only unassigned Other invoice lines qualify. For AMC, select the completed job equipment.</p>
 {% elif kind == 'reverse' %}<p>Enter a new reference and the reason. This removes the source from live calculations for its original period. Saved snapshots stay unchanged.</p>
 {% elif kind == 'labour' %}<p>This moves a portion of confirmed payroll to direct costs. Use a date in the same salary month.</p>
 {% elif kind == 'salary_paid' %}<p>Record a payment already made. No money is transferred.</p>

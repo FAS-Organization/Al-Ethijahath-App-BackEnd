@@ -114,7 +114,7 @@ def pending(r):
 
 
 @transaction.atomic
-def change_period(user, r, m, closing, reason):
+def change_period(user, r, m, closing, reason, *, exemptions=()):
     from .statements import statement
 
     r = regions_for(user).select_for_update().get(pk=r.pk)
@@ -145,7 +145,23 @@ def change_period(user, r, m, closing, reason):
             raise ValidationError(
                 "Resolve pending claims and recurring proposals first."
             )
+        from .posting import active
+        from .accuracy import reviewed_credits
+        payroll = active(r).filter(kind="payroll", currency=r.currency, date=m)
+        missing = set(w.EmployeeProfile.objects.filter(
+            region=r, user__is_active=True
+        ).exclude(pk__in=payroll.values("employee_id")).values_list("employee_id", flat=True))
+        if set(exemptions) != missing:
+            raise ValidationError("Record payroll or list exactly these exempt employees and explain why: "
+                                  + (", ".join(sorted(missing)) or "none"))
+        affected = active(r).filter(kind="earned", date__range=(m, end)).values("invoice_id")
+        if reviewed_credits().filter(invoice__region=r, invoice__status="issued",
+                invoice__tax_amount__gt=0, verified_tax=None).filter(
+                Q(invoice_id__in=affected) | Q(invoice__issue_date__range=(m, end))).exists():
+            raise ValidationError("Review credit VAT before closing this month.")
         data = json.loads(json.dumps(statement(user, r, m, end), default=str))
+        if missing:
+            data["warnings"].append("Payroll exemptions: " + ", ".join(sorted(missing)) + " — " + reason)
         data["title"] += " · Closed"
     ev = PeriodEvent.objects.create(
         region=r, month=m, closed=closing, actor=user, reason=reason, report=data

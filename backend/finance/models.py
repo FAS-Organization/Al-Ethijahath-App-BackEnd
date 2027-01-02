@@ -413,3 +413,17 @@ class AlertPolicy(models.Model):
     vehicle_limit = models.DecimalField(
         max_digits=16, decimal_places=2, validators=[MinValueValidator(0)]
     )
+
+
+class CreditTaxReview(models.Model):
+    """Append-only finance classification. Original customer credit stays intact."""
+    credit = models.ForeignKey("web.CreditNote", on_delete=models.PROTECT)
+    tax = models.DecimalField(max_digits=16, decimal_places=2)
+    reason = models.CharField(max_length=300)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    recorded = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(tax__gte=0), name="finance_credit_tax_nonnegative")
+        ]
