@@ -1,6 +1,6 @@
 {% extends "finance/base.html" %}
 {% block finance_content %}
-<a href="{% url 'finance:report' r.pk %}">Return to {{ r }} report</a>
+<a href="{% url 'finance:report' r.pk %}{% if request.GET.start %}?start={{ request.GET.start|urlencode }}&amp;end={{ request.GET.end|urlencode }}{% endif %}">Return to {{ r }} report</a>
 <section class="finance-panel">
 <form class="finance-filter" method="get">{{ form.as_p }}
 <label>Group <select name="target"><option value="">All groups</option>{% for t in targets %}<option {% if target == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>

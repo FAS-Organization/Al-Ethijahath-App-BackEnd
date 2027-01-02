@@ -1,50 +1,109 @@
 {% extends "finance/base.html" %}
+{% load static %}
+{% block extrahead %}{{ block.super }}
+<link rel="stylesheet" href="{% static 'finance/statement.css' %}">
+<script defer src="{% static 'finance/statement.js' %}"></script>
+{% endblock %}
 {% block finance_content %}
 {% if form %}
-<section class="finance-panel">
-<h2>{{ r.name }} · {{ r.currency }}</h2>
-<a class="finance-action" href="{% url 'finance:controls' r.pk %}">Monthly controls</a>
-<a class="finance-action" href="{% url 'finance:compare' r.pk %}{% if request.GET.start %}?start={{ request.GET.start|urlencode }}&amp;end={{ request.GET.end|urlencode }}{% endif %}">Compare periods and filter activity</a>
-<form method="get" class="finance-filter">{{ form.as_p }}<button type="submit">Apply dates</button></form>
-<details><summary>Record costs, payroll or revenue</summary>
-<nav class="finance-nav">{% for k,label in kinds.items %}<a href="{% url 'finance:create' r.pk k %}">{{ label }}</a>{% endfor %}</nav></details>
-<nav class="finance-nav"><a href="{% url 'finance:fleet' r.pk %}">Vehicles</a><a href="{% url 'finance:category' r.pk %}">Expense subcategories</a></nav>
+<section class="finance-panel pl-toolbar">
+  <div class="pl-line"><h2>{{ r.name }} · {{ r.currency }}</h2>
+    <a href="{% url 'finance:controls' r.pk %}">Monthly controls →</a>
+  </div>
+  <nav class="pl-links" aria-label="Reporting periods">
+    {% for label,start,end in periods %}
+    <a href="?start={{ start|date:'Y-m-d' }}&amp;end={{ end|date:'Y-m-d' }}">{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <form method="get" class="finance-filter">{{ form.as_p }}<button type="submit">Apply dates</button></form>
+  <details><summary>Record costs, payroll or revenue</summary>
+    <nav class="finance-nav">{% for k,label in kinds.items %}<a href="{% url 'finance:create' r.pk k %}">{{ label }}</a>{% endfor %}</nav>
+    <nav class="finance-nav"><a href="{% url 'finance:fleet' r.pk %}">Vehicles</a><a href="{% url 'finance:category' r.pk %}">Expense subcategories</a></nav>
+  </details>
 </section>
 {% else %}
-<p>Snapshot saved by {{ snapshot.actor }} on {{ snapshot.created|default_if_none:"" }}{{ snapshot.recorded }} · {{ snapshot.reason }}</p>
+<section class="finance-panel">
+  <h2>{{ title }} · {{ snapshot.month|date:"F Y" }}</h2>
+  <p>Saved by {{ snapshot.actor }} on {% firstof snapshot.created snapshot.recorded %} · {{ snapshot.reason }}</p>
+  <a href="{% url 'finance:report' snapshot.region_id %}">Return to live report</a>
+</section>
 {% endif %}
 {% if data %}
-<section class="finance-panel">
-<h2>{{ data.title }}</h2>
-<p class="finance-warning">Provisional. Revenue includes eligible automatic and manual allocations. Cash received is shown separately. Missing costs can overstate profit. Check all unrecorded costs and pay periods.</p>
-<nav class="finance-nav"><a href="?{% if form %}start={{ form.start.value|date:'Y-m-d'|default:form.start.value }}&amp;end={{ form.end.value|date:'Y-m-d'|default:form.end.value }}&amp;{% endif %}format=pdf">Download PDF</a>
-<a href="?{% if form %}start={{ form.start.value|date:'Y-m-d'|default:form.start.value }}&amp;end={{ form.end.value|date:'Y-m-d'|default:form.end.value }}&amp;{% endif %}format=xlsx">Download Excel</a></nav>
-{% if data.warnings %}<details open><summary>{{ data.warnings|length }} review items</summary><ul>{% for w in data.warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>{% endif %}
-<div class="finance-grid">{% for label,v in data.summary %}<a href="#activity" class="finance-card"><span>{{ label }}</span><strong {% if v|stringformat:"s"|slice:":1" == "-" %}class="fin-loss"{% endif %}>{{ v }}</strong></a>{% endfor %}</div>
-<p>Memo entries do not affect profit. Each dimension groups the same activity. Do not add different groups together. Billing includes current balances across all dates.</p>
-</section>
-{% if data.chart %}<section class="finance-panel"><h2>Revenue and operating spend</h2>{% for month,sales,spend,a,b in data.chart %}<h3>{{ month }}</h3><p>Revenue {{ sales }} <progress value="{{ a }}" max="100"></progress></p><p>Direct and operating costs {{ spend }} <progress style="accent-color:#ab2939" value="{{ b }}" max="100"></progress></p>{% endfor %}</section>{% endif %}
-{% for title,head,rows in data.tables %}
-<section class="finance-panel" {% if title == 'Activity' %}id="activity"{% endif %}>
-<h2>{{ title }}</h2>
-{% if rows %}<div class="finance-table"><table><thead><tr>{% for col in head %}<th>{{ col }}</th>{% endfor %}</tr></thead><tbody>
-{% for row in rows %}<tr>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}
-</tbody></table></div>{% else %}<p>No records for this view.</p>{% endif %}</section>
-{% endfor %}
+<div class="pl-report">
+  <header class="pl-line">
+    <strong>{{ data.title }}</strong>
+    <nav class="pl-links" aria-label="Report actions">
+      {% if form %}<a href="{% url 'finance:compare' r.pk %}?start={{ form.cleaned_data.start|date:'Y-m-d' }}&amp;end={{ form.cleaned_data.end|date:'Y-m-d' }}">Compare periods</a>{% endif %}
+      <a href="{% querystring format='pdf' %}">Download PDF</a>
+      <a href="{% querystring format='xlsx' %}">Download Excel</a>
+    </nav>
+  </header>
+  <div class="pl-cards">
+    <div class="pl-primary"><span>Net profit</span><strong>{{ dashboard.net|floatformat:"2g" }}</strong><small>Net margin · {{ dashboard.net_margin }}</small></div>
+    <div><span>Recognized revenue</span><strong>{{ dashboard.revenue|floatformat:"2g" }}</strong><small>After credits and VAT adjustments</small></div>
+    <div><span>Gross profit</span><strong>{{ dashboard.gross|floatformat:"2g" }}</strong><small>Gross margin · {{ dashboard.gross_margin }}</small></div>
+    <div><span>Payments received</span><strong>{{ dashboard.paid|floatformat:"2g" }}</strong><small>Shown separately from earnings</small></div>
+  </div>
+  {% if form %}<p>Provisional figures. Missing costs can overstate profit. Check payroll and unrecorded expenses before closing.</p>{% endif %}
+  {% if data.warnings %}<details class="finance-warning" open><summary>{{ data.warnings|length }} review items</summary><ul>{% for w in data.warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>{% endif %}
+  <div class="pl-pair">
+    <section class="finance-panel"><h2>Profit calculation</h2>
+      <dl class="pl-values">{% for label,value in data.summary %}
+        <div><dt>{{ label }}</dt><dd>{% if 'margin' in label %}{{ value }}{% else %}{{ value|floatformat:"2g" }}{% endif %}</dd></div>
+      {% endfor %}</dl>
+    </section>
+    <section class="finance-panel"><h2>Monthly performance</h2>
+      {% if dashboard.trend %}
+      <div class="pl-month"><strong>Month</strong><strong>Revenue</strong><strong>Net profit</strong></div>
+      {% for month,sales,net,width in dashboard.trend %}
+      <div class="pl-month"><span>{{ month }}</span><span>{{ sales|floatformat:"2g" }}</span>
+        <span>{{ net|floatformat:"2g" }}<progress aria-hidden="true" class="{% if net|stringformat:'s'|slice:':1' == '-' %}pl-negative{% endif %}" value="{{ width }}" max="100"></progress></span>
+      </div>
+      {% endfor %}
+      <p>Months with activity only. Bars show the size of each profit or loss.</p>
+      {% else %}<p>No recorded activity in this period.</p>{% endif %}
+    </section>
+  </div>
+  <section class="finance-panel">
+    <h2>Costs by category</h2>
+    {% if dashboard.costs %}
+    <p>Negative adjustments move costs between accounts. Each amount is already included in the profit calculation.</p>
+    <div class="finance-table"><table><thead><tr><th>Account</th><th>Category</th><th>Amount</th></tr></thead>
+    <tbody>{% for account,label,amount in dashboard.costs %}<tr><td>{{ account }}</td><td>{{ label }}</td><td>{{ amount|floatformat:"2g" }}</td></tr>{% endfor %}</tbody></table></div>
+    {% else %}<p>No costs recorded for this period.</p>{% endif %}
+  </section>
+  <section class="finance-panel">
+    <h2>Report details</h2>
+    <p>Groups can overlap. Memo entries have no effect on profit. Current balances include invoices outside the selected dates.</p>
+    {% for name,head,rows in data.tables %}
+    <details class="pl-table"{% if name == 'Activity' %} id="activity"{% endif %}>
+      <summary>{{ name }} <span>{{ rows|length }}</span></summary>
+      {% if rows %}
+      <label hidden>Search this table <input type="search" maxlength="120" autocomplete="off"></label>
+      <output></output>
+      <div class="finance-table"><table aria-label="{{ name }}"><thead><tr>{% for col in head %}<th>{{ col }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in rows %}<tr>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+      {% else %}<p>No records for this view.</p>{% endif %}
+    </details>
+    {% endfor %}
+  </section>
+</div>
 {% endif %}
 {% if form %}
-<section class="finance-panel"><h2>Latest entries · all dates</h2>
-{% for e in entries %}<p>{{ e }} · {{ e.get_kind_display }}
+<section class="finance-panel"><h2 id="journal">Latest entries · all dates</h2>
+{% for e in entries %}<div class="pl-entry"><p>{{ e.date|date:"d M Y" }} · {{ e }} · {{ e.get_kind_display }}
 {% if e.evidence %}<a href="{% url 'finance:proof' e.pk %}">Evidence</a>{% endif %}
-{% if e.kind == 'payroll' or e.kind == 'overhead' %}<a href="{% url 'finance:create' r.pk e.kind %}?repeat={{ e.pk }}">Copy for review</a>{% endif %}</p>{% empty %}No entries yet.{% endfor %}
+{% if e.kind == 'payroll' or e.kind == 'overhead' %}<a href="{% url 'finance:create' r.pk e.kind %}?repeat={{ e.pk }}">Copy for review</a>{% endif %}</p>
 {% if e.kind == "payroll" %}<a href="{% url 'finance:salary' r.pk e.pk %}">Correct salary</a>{% endif %}
-{% if e.kind == "payroll" or e.kind == "overhead" %}<form method="post" action="{% url 'finance:controls' r.pk %}">{% csrf_token %}<input type="hidden" name="key" value="{{ e.pk }}"><button name="action" value="start">Repeat monthly · {{ e.reference }}</button></form>{% endif %}
-{% if entries.has_previous %}<a href="{% querystring page=entries.previous_page_number %}">Previous entries</a>{% endif %}
-{% if entries.has_next %}<a href="{% querystring page=entries.next_page_number %}">Older entries</a>{% endif %}
+{% if e.schedule %}<span>{% if e.schedule.stopped %}Schedule stopped{% else %}Scheduled · {{ e.schedule.next_month|date:"M Y" }}{% endif %}</span>
+{% elif e.can_repeat %}<form method="post" action="{% url 'finance:controls' r.pk %}">{% csrf_token %}<input type="hidden" name="key" value="{{ e.pk }}"><button name="action" value="start">Repeat monthly · {{ e.reference }}</button></form>{% endif %}
+</div>{% empty %}No entries yet.{% endfor %}
+{% if entries.has_previous %}<a href="{% querystring page=entries.previous_page_number %}#journal">Previous entries</a>{% endif %}
+{% if entries.has_next %}<a href="{% querystring page=entries.next_page_number %}#journal">Older entries</a>{% endif %}
 </section>
 <section class="finance-panel"><h2>Monthly review</h2>
 <p>Save a fixed copy of a full past month. The live statement can still change. One snapshot per month.</p>
-<form method="post">{% csrf_token %}<input required name="reason" maxlength="300" placeholder="Review notes" aria-label="Review notes"> <button type="submit">Save snapshot</button></form>
+{% if data %}<form method="post">{% csrf_token %}<input required name="reason" maxlength="300" placeholder="Review notes" aria-label="Review notes"> <button type="submit">Save snapshot</button></form>{% endif %}
 {% for s in snapshots %}<p><a href="{% url 'finance:snapshot' s.pk %}">{{ s.month|date:"F Y" }} · {{ s.currency }}</a></p>{% endfor %}</section>
 {% endif %}
 {% endblock %}

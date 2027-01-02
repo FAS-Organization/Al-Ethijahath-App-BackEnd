@@ -25,7 +25,7 @@ def analyse(rows, target, category):
     costs = defaultdict(lambda: Decimal("0.00"))
     for _, ref, label, account, value, group in lines:
         sums[account] += value
-        if account in ("Direct", "Operating"):
+        if account in ("Direct", "Operating", "Other costs"):
             costs[label] += value
     gross = sums["Revenue"] - sums["Direct"]
     net = gross - sums["Operating"] + sums["Other income"] - sums["Other costs"]
@@ -35,6 +35,8 @@ def analyse(rows, target, category):
             Direct=sums["Direct"],
             Gross=gross,
             Operating=sums["Operating"],
+            OtherIncome=sums["Other income"],
+            OtherCosts=sums["Other costs"],
             Net=net,
         ),
         lines,
@@ -72,7 +74,8 @@ def compare(request, region_id):
             )
             values, lines, costs = analyse(now, target, category)
             previous, earlier, prior_costs = analyse(old, target, category)
-            metrics = [[k, v, previous[k], v - previous[k]] for k, v in values.items()]
+            labels = {"OtherIncome": "Other income", "OtherCosts": "Other costs"}
+            metrics = [[labels.get(k, k), v, previous[k], v - previous[k]] for k, v in values.items()]
             spend = [
                 [k, costs[k], prior_costs[k], costs[k] - prior_costs[k]]
                 for k in sorted(set(costs) | set(prior_costs))
@@ -86,7 +89,7 @@ def compare(request, region_id):
                 return export(
                     dict(
                         title=caption,
-                        summary=list(values.items()),
+                        summary=[[row[0], row[1]] for row in metrics],
                         warnings=[
                             f"Filter · {target or 'All'} / {category or 'All'}. Filtered contributions exclude unrelated entries."
                         ],

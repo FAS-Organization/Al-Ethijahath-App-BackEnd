@@ -16,6 +16,7 @@ from .workspace import scope
 from .posting import active, Posting, post, region_today
 from .reporting import regions_for
 from .exports import export
+from .dashboard import dashboard
 from .accuracy import reviewed_credits, review_tax
 from .models import CreditTaxReview
 
@@ -246,8 +247,8 @@ def archive(request, pk):
         PeriodEvent, pk=pk, region__in=regions_for(request.user), closed=True
     )
     if request.GET.get("format"):
-        return export(s.report, request.GET["format"])
-    return page(request, "report.html", "Closed month", snapshot=s, data=s.report)
+        return export(s.report, request.GET["format"], state="Closed month archive")
+    return page(request, "report.html", "Closed month", snapshot=s, data=s.report, dashboard=dashboard(s.report))
 
 
 def alerts(user):

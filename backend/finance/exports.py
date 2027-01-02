@@ -3,21 +3,26 @@ from html import escape
 from django.http import Http404, HttpResponse
 from django.utils import timezone
 
+from .dashboard import dashboard
 
-def export(data, fmt):
+
+def export(data, fmt, *, state="Provisional management report"):
     title = data["title"]
     note = (
-        f"Provisional management report · Generated {timezone.now():%Y-%m-%d %H:%M UTC}"
+        f"{state} · Generated {timezone.now():%Y-%m-%d %H:%M UTC}"
     )
     tables = [
         ("Profit and loss", ["Metric", "Value"], data["summary"]),
         ("Review", ["Check these items"], [[w] for w in data["warnings"]]),
         *data["tables"],
     ]
+    if "Recognized revenue" in dict(data["summary"]):
+        tables.insert(2, ("Costs by category", ["Account", "Category", "Amount"], dashboard(data)["costs"]))
     stream = BytesIO()
     if fmt == "xlsx":
         from openpyxl import Workbook
-        from openpyxl.styles import Font
+        from openpyxl.styles import Font, PatternFill
+        from decimal import Decimal
         from openpyxl.utils import get_column_letter
 
         book = Workbook()
@@ -31,6 +36,14 @@ def export(data, fmt):
                         cell.data_type = "s"
                     if cell.row <= 3:
                         cell.font = Font(bold=True, color="921D29")
+            for cell in sheet[3]:
+                cell.fill = PatternFill("solid", fgColor="F9DFE0")
+            for row in sheet.iter_rows(min_row=4):
+                for cell in row:
+                    if isinstance(cell.value, Decimal) and cell.value.as_tuple().exponent == -2:
+                        cell.number_format = '#,##0.00;[Red](#,##0.00);0.00'
+            if rows:
+                sheet.auto_filter.ref = f"A3:{get_column_letter(len(head))}{sheet.max_row}"
             sheet.freeze_panes = "A4"
             for i in range(len(head)):
                 sheet.column_dimensions[get_column_letter(i + 1)].width = 32

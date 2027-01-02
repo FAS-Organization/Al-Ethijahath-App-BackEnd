@@ -4,6 +4,7 @@ from calendar import monthrange
 from django.core.paginator import Paginator
 from django import forms
 from django.db import transaction, IntegrityError
+from django.db.models import Exists, OuterRef
 from django.core.exceptions import ValidationError
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect
@@ -24,10 +25,11 @@ from .models import (
     Expense, plate_key,
 )
 from .views import page
-from .posting import Posting, post, region_today, day
+from .posting import Posting, post, region_today, day, active
 from .reporting import regions_for
 from .statements import statement
 from .exports import export
+from .dashboard import dashboard, periods
 
 
 def scope(request, region_id):
@@ -59,7 +61,7 @@ def report(request, region_id):
     today = region_today(r)
     form = Range(
         request.GET
-        if "start" in request.GET
+        if "start" in request.GET or "end" in request.GET
         else {"start": today.replace(day=1), "end": today}
     )
     data = None
@@ -96,16 +98,27 @@ def report(request, region_id):
                 return redirect("finance:snapshot", pk=snap.pk)
         if request.GET.get("format"):
             return export(data, request.GET["format"])
+    entries = (
+        Entry.objects.filter(region=r)
+        .select_related("schedule")
+        .annotate(can_repeat=Exists(active(r).filter(
+            pk=OuterRef("pk"), kind__in=("payroll", "overhead"),
+            currency=r.currency, schedule__isnull=True,
+        )))
+        .order_by("-pk")
+    )
     return page(
         request,
         "report.html",
         "Profit and loss",
         data=data,
+        dashboard=dashboard(data),
+        periods=periods(today),
         r=r,
         form=form,
         snapshots=ReviewSnapshot.objects.filter(region=r).order_by("-month"),
         kinds=KINDS,
-        entries=Paginator(Entry.objects.filter(region=r).order_by("-pk"), 30).get_page(
+        entries=Paginator(entries, 30).get_page(
             request.GET.get("page")
         ),
     )
@@ -115,8 +128,8 @@ def report(request, region_id):
 def snapshot(request, pk):
     s = get_object_or_404(ReviewSnapshot, region__in=regions_for(request.user), pk=pk)
     if request.GET.get("format"):
-        return export(s.report, request.GET["format"])
-    return page(request, "report.html", "Monthly review", data=s.report, snapshot=s)
+        return export(s.report, request.GET["format"], state="Saved review")
+    return page(request, "report.html", "Monthly review", data=s.report, snapshot=s, dashboard=dashboard(s.report))
 
 
 @require_GET
