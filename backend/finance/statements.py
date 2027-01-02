@@ -7,7 +7,7 @@ from decimal import Decimal as D
 from django.db.models import Sum
 from django.db.models import Q
 from web import models as w
-from .models import Expense, Entry, Vehicle
+from .models import Expense, Entry, Vehicle, plate_key
 from .posting import active, cash, ZERO
 from .accuracy import credit_balance
 from .reporting import overview_rows, regions_for
@@ -31,7 +31,7 @@ def period_activity(active_rows, claims, start, end, line, warnings):
             "Direct" if x.job_equipment else "Operating",
             x.amount,
             machine=x.job_equipment,
-            vehicle=x.vehicle_number,
+            vehicle=plate_key(x.vehicle_number),
             employee=x.employee,
         )
     mapping = {
@@ -328,7 +328,7 @@ def statement(user, region, start, end):
             warnings.add(f"{key} · period direct costs exceed the quote estimate.")
     fleet = defaultdict(lambda: [ZERO, ZERO, ZERO, ZERO])
     for x in claims.filter(status="approved").exclude(vehicle_number=""):
-        slot = fleet[(x.vehicle_number, x.incurred_on.strftime("%Y-%m"))]
+        slot = fleet[(plate_key(x.vehicle_number), x.incurred_on.strftime("%Y-%m"))]
         slot[0] += x.amount
         if x.category == "fuel":
             slot[1] += x.amount

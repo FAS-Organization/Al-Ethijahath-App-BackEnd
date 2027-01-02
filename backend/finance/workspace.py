@@ -21,6 +21,7 @@ from .models import (
     ReviewSnapshot,
     KINDS,
     ExpenseEvent,
+    Expense, plate_key,
 )
 from .views import page
 from .posting import Posting, post, region_today, day
@@ -190,11 +191,14 @@ def vehicles(request, region_id=None, pk=None):
         v = form.save(commit=False)
         if not manager:
             v.employee = request.user.employee
-        v.plate = "".join(v.plate.upper().split())
+        v.plate = plate_key(v.plate)
         try:
             with transaction.atomic():
                 if pk:
-                    Vehicle.objects.select_for_update().get(pk=pk, region=r)
+                    current = rows.select_for_update().get(pk=pk)
+                    if current.plate != v.plate and Expense.objects.filter(vehicle_id=pk).exists():
+                        form.add_error("plate", "This plate has claims. Register a different vehicle separately.")
+                        raise ValidationError("Vehicle history exists.")
                 v.full_clean()
                 v.save()
                 VehicleHistory.objects.create(
@@ -219,6 +223,21 @@ def vehicles(request, region_id=None, pk=None):
                 if manager
                 else redirect("finance:vehicles")
             )
+    month = region_today(r).replace(day=1)
+    expenses = Expense.objects.filter(
+        region=r, status=Expense.Status.APPROVED, incurred_on__gte=month,
+        incurred_on__lte=region_today(r), currency=r.currency,
+    ).exclude(vehicle_number="")
+    if not manager:
+        expenses = expenses.filter(employee=request.user.employee)
+    totals = {}
+    for plate, category, amount in expenses.values_list("vehicle_number", "category", "amount"):
+        row = totals.setdefault(plate_key(plate), dict(fuel=0, workshop=0, total=0))
+        row["total"] += amount
+        if category == "fuel":
+            row["fuel"] += amount
+        if category in ("vehicle_maintenance", "vehicle_repair"):
+            row["workshop"] += amount
     return page(
         request,
         "record.html",
@@ -226,6 +245,7 @@ def vehicles(request, region_id=None, pk=None):
         form=form,
         r=r,
         vehicles=rows,
+        vehicle_totals=sorted(totals.items()), month=month,
         manager=manager,
         history=(
             VehicleHistory.objects.filter(vehicle__region=r).order_by("-pk")[:50]

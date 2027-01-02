@@ -4,6 +4,10 @@
 <form method="get" class="finance-filter">
 <label for="status">Status</label><select id="status" name="status"><option value="all">All statuses</option>
 {% for key,label in states %}<option value="{{ key }}" {% if key == selected %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<label>Category <select name="category"><option value="">All categories</option>
+{% for key,label in categories %}<option value="{{ key }}"{% if category == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+</select></label>
+<label>Search <input type="search" name="q" value="{{ query }}" maxlength="100" placeholder="Employee ID, plate, shop, reason or reference"></label>
 <button type="submit">Filter</button>
 </form>
 {% if queue %}<p class="fin-help">Read the reason and payment details here. Open the expense to verify receipts and make a decision.</p>{% endif %}
@@ -19,6 +23,7 @@
     </div>
     <div class="fin-expense-total">
       <strong>{{ expense.currency }} {{ expense.amount }}</strong>
+      {% if expense.outstanding is not None %}<span>To reimburse · {{ expense.currency }} {{ expense.outstanding }}</span>{% endif %}
       <span class="fin-expense-status" data-status="{{ expense.status }}">{{ expense.get_status_display }}</span>
     </div>
   </header>
@@ -38,9 +43,9 @@
 {% empty %}<p>No expenses match this filter.</p>{% endfor %}
 </div>
 <div class="finance-pages">
-{% if pagination.has_previous %}<a href="?status={{ selected|default:'all' }}&amp;page={{ pagination.previous_page_number }}">Previous</a>{% endif %}
+{% if pagination.has_previous %}<a href="{% querystring page=pagination.previous_page_number %}">Previous</a>{% endif %}
 Page {{ pagination.number }} of {{ pagination.paginator.num_pages }}
-{% if pagination.has_next %}<a href="?status={{ selected|default:'all' }}&amp;page={{ pagination.next_page_number }}">Next</a>{% endif %}
+{% if pagination.has_next %}<a href="{% querystring page=pagination.next_page_number %}">Next</a>{% endif %}
 </div>
 </section>
 {% endblock %}

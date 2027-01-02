@@ -4,7 +4,14 @@
 {% block finance_content %}
 <section class="finance-panel">
 <h2>{{ expense.get_status_display }} · {{ expense.currency }} {{ expense.amount }}</h2>
+{% if similar %}<aside class="finance-warning">Check for a duplicate before approval. Similar claims by this employee
+{% for item in similar %}<a href="{% url 'finance:detail' item.pk %}">{{ item }}</a> {% endfor %}</aside>{% endif %}
 <dl class="finance-facts">
+{% if expense.itemized %}
+<dt>Parts / labour / other ({{ expense.currency }})</dt>
+<dd>{{ expense.parts_cost }} / {{ expense.labour_cost }} / {{ expense.other_cost }} · included in total</dd>
+{% endif %}
+{% if expense.fuel_rate %}<dt>Price per litre</dt><dd>{{ expense.currency }} {{ expense.fuel_rate|floatformat:3 }}</dd>{% endif %}
 <dt>Employee</dt><dd>{{ expense.employee.employee_id }}</dd>
 <dt>Region</dt><dd>{{ expense.region.name }}</dd>
 <dt>Expense date</dt><dd>{{ expense.incurred_on }}</dd>

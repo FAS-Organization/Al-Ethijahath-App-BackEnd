@@ -1,9 +1,20 @@
 {% extends "finance/base.html" %}
+{% load static %}
+{% block extrahead %}{{ block.super }}
+{% if kind == 'payroll' %}<script defer src="{% static 'finance/costs.js' %}"></script>{% endif %}
+{% endblock %}
 {% block finance_content %}
 <section class="finance-panel finance-form">
 <h2>{{ r.name }} · {{ r.currency }}</h2>
 {% if manager or kind or categories != None %}<p><a href="{% url 'finance:report' r.pk %}">Back to regional workspace</a></p>{% endif %}
 {% if kind == 'terms' %}<p>Enter the agreement value and its dates. Terms are for reference only. Record earned income separately against an issued invoice. Split rental terms by quantity and rental period after partial returns.</p>
+{% elif kind == 'overhead' %}
+<p>Record operating costs paid directly by the company. Exclude salaries, purchases and employee claims already recorded elsewhere.</p>
+<datalist id="operating-categories">
+<option value="Rent"><option value="Utilities"><option value="Insurance">
+<option value="Transport"><option value="Vehicle maintenance"><option value="Fuel">
+<option value="Communications"><option value="Office expenses">
+</datalist>
 {% elif kind == 'purchase' %}<p>Enter actual supplier prices and freight. Only consumed quantities affect profit. Do not re-enter employee claims.</p>
 {% elif kind == 'payroll' %}<p>Choose the first day of the month. Expense includes employer costs. Deductions only reduce take-home pay. Check carefully before saving. Salary records cannot be reversed here.</p>
 {% elif kind == 'earned' %}<p>Enter only the portion earned this period. Check invoice credits and previous allocations first. For rentals, verify the customer, equipment, returned units and actual dates. For a fully earned invoice dedicated to one rental line, select that line and leave Amount blank to calculate the net income automatically. Only unassigned Other invoice lines qualify. For AMC, select the completed job equipment.</p>
@@ -11,8 +22,17 @@
 {% elif kind == 'labour' %}<p>This moves a portion of confirmed payroll to direct costs. Use a date in the same salary month.</p>
 {% elif kind == 'salary_paid' %}<p>Record a payment already made. No money is transferred.</p>
 {% endif %}
-<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}<button type="submit">Save record</button></form>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}{% if kind == 'payroll' %}<output class="fin-cost-note" id="salary-estimate" data-currency="{{ r.currency }}"></output>{% endif %}<button type="submit">Save record</button></form>
 </section>
+{% if vehicle_totals %}
+<section class="finance-panel">
+<h2>{% if manager %}Regional{% else %}My{% endif %} approved vehicle expenses · {{ month|date:"F Y" }}</h2>
+<div class="finance-table"><table>
+<thead><tr><th>Plate</th><th>Fuel</th><th>Maintenance and repairs</th><th>All costs ({{ r.currency }})</th></tr></thead>
+<tbody>{% for plate,row in vehicle_totals %}
+<tr><th>{{ plate }}</th><td>{{ row.fuel|floatformat:2 }}</td><td>{{ row.workshop|floatformat:2 }}</td><td>{{ row.total|floatformat:2 }}</td></tr>
+{% endfor %}</tbody></table></div></section>
+{% endif %}
 {% if vehicles != None %}<section class="finance-panel"><h2>Vehicles</h2>
 {% for v in vehicles %}<p>{{ v }} · {{ v.employee.employee_id }} · {{ v.get_state_display }}
 {% if manager %}<a href="{% url 'finance:manage_vehicle' r.pk v.pk %}">Review or reassign</a>{% endif %}</p>

@@ -15,6 +15,7 @@ from .models import (
     Proposal,
     PeriodEvent,
     SalaryRevision,
+    plate_key,
 )
 from .access import is_manager
 from .forms import region_today
@@ -252,16 +253,18 @@ def reminders(r):
             ):
                 notify(r, f"high-{x.pk}", f"{x} exceeds the claim review limit.")
         if limits.vehicle_limit:
-            for row in (
-                claims.filter(status="approved")
-                .exclude(vehicle_number="")
-                .order_by()
-                .values("vehicle_number")
-                .annotate(total=Sum("amount"))
-                .filter(total__gt=limits.vehicle_limit)
+            totals = {}
+            for plate, value in (
+                claims.filter(status="approved").exclude(vehicle_number="")
+                .order_by().values_list("vehicle_number").annotate(total=Sum("amount"))
             ):
+                key = plate_key(plate)
+                totals[key] = totals.get(key, 0) + value
+            for plate, value in totals.items():
+                if value <= limits.vehicle_limit:
+                    continue
                 notify(
                     r,
-                    f"fleet-{r.pk}-{month}-{row['vehicle_number']}",
-                    f"{row['vehicle_number']} exceeds the monthly vehicle limit.",
+                    f"fleet-{r.pk}-{month}-{plate}",
+                    f"{plate} exceeds the monthly vehicle limit.",
                 )

@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods
 from . import access, services
 from .forms import ClaimForm, ReviewForm, ReimbursementForm, region_today
-from .models import Expense, Receipt, Reimbursement
+from .models import Expense, Receipt, Reimbursement, ExpenseCategory, plate_key
 from web.models import Region
 from .reporting import overview_rows, overview_records, OVERVIEW_SECTIONS, regions_for
 from .statements import overview_profit_rows
@@ -130,6 +130,16 @@ def overview(request):
 
 def list_expenses(request, rows, title, manager=False):
     state = request.GET.get("status", Expense.Status.PENDING if manager else "")
+    category = request.GET.get("category", "")
+    if category in ExpenseCategory.values:
+        rows = rows.filter(category=category)
+    query = request.GET.get("q", "").strip()[:100]
+    if query:
+        rows = rows.filter(
+            Q(employee__employee_id__icontains=query) | Q(description__icontains=query)
+            | Q(vehicle_number__icontains=plate_key(query)) | Q(vendor__icontains=query)
+            | Q(reference__icontains=query)
+        )
     if state in Expense.Status.values:
         rows = rows.filter(status=state)
     elif state:
@@ -141,12 +151,23 @@ def list_expenses(request, rows, title, manager=False):
         current_receipt_count=Count("receipts", filter=Q(receipts__current=True))
     ).order_by("-created_at", "-pk")
     pagination = Paginator(rows, 25).get_page(request.GET.get("page"))
+    claims = list(pagination.object_list)
+    from django.db.models import Sum
+    payments = dict(
+        Reimbursement.objects.filter(expense__in=claims)
+        .order_by().values_list("expense_id").annotate(total=Sum("amount"))
+    )
+    for claim in claims:
+        if claim.funding == Expense.Funding.PERSONAL and claim.status == Expense.Status.APPROVED:
+            claim.outstanding = claim.amount - payments.get(claim.pk, 0)
+    pagination.object_list = claims
     return page(
         request,
         "list.html",
         title,
         pagination=pagination,
         states=Expense.Status.choices,
+        categories=ExpenseCategory.choices, category=category, query=query,
         selected=state,
         queue=manager,
     )
@@ -290,10 +311,22 @@ def detail(request, pk):
     )
     may_reimburse = (
         manager
+        and expense.employee.user_id != request.user.pk
         and expense.status == Expense.Status.APPROVED
         and expense.funding == Expense.Funding.PERSONAL
         and paid < expense.amount
     )
+    if may_reimburse and not reimburse.is_bound:
+        reimburse.initial["amount"] = expense.amount - paid
+    similar = []
+    if may_review:
+        match = Q(incurred_on=expense.incurred_on, category=expense.category, amount=expense.amount)
+        if expense.reference.strip():
+            match |= Q(reference__iexact=expense.reference)
+        similar = access.manager_expenses(request.user).filter(
+            match, employee_id=expense.employee_id, region_id=expense.region_id,
+            currency=expense.currency,
+        ).exclude(pk=pk).exclude(status__in=["cancelled", "rejected"])[:5]
     return page(
         request,
         "detail.html",
@@ -308,6 +341,7 @@ def detail(request, pk):
         ) else None,
         reimbursement_status=services.reimbursement_status(expense, paid),
         may_review=may_review,
+        similar=similar,
         may_reimburse=may_reimburse,
         may_correct=owner
         and expense.status == Expense.Status.CORRECTION

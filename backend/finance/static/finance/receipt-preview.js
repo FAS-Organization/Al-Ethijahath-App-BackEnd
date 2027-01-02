@@ -3,23 +3,40 @@ document.addEventListener("DOMContentLoaded", () => {
   const input = document.getElementById("id_receipt");
   const panel = document.getElementById("finance-receipt-preview");
   if (!input || !panel) return;
-  const image = panel.querySelector("img");
-  let url = null;
+  const urls = [];
   function reset() {
-    if (url) URL.revokeObjectURL(url);
-    url = null;
-    image.removeAttribute("src");
+    panel.replaceChildren();
+    while (urls.length) URL.revokeObjectURL(urls.pop());
     panel.hidden = true;
   }
-  input.addEventListener("change", () => {
+  function refresh() {
     reset();
-    const file = input.files && input.files[0];
-    if (!file || file.size > 8 * 1024 * 1024 ||
-        !["image/jpeg", "image/png", "image/webp"].includes(file.type)) return;
-    url = URL.createObjectURL(file);
-    image.src = url;
+    const files = Array.from(input.files || []);
+    if (!files.length) return;
     panel.hidden = false;
-  });
-  image.addEventListener("error", reset);
+    if (files.length > 4) {
+      panel.textContent = "Select up to four receipts.";
+      return;
+    }
+    for (const file of files) {
+      const item = document.createElement("figure");
+      const label = document.createElement("figcaption");
+      label.textContent = file.name;
+      if (file.size > 8 * 1024 * 1024) {
+        label.textContent += " · exceeds 8 MB";
+      } else if (["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+        const image = document.createElement("img");
+        image.alt = "Receipt preview";
+        image.addEventListener("error", () => image.remove());
+        image.src = URL.createObjectURL(file);
+        urls.push(image.src);
+        item.append(image);
+      }
+      item.append(label);
+      panel.append(item);
+    }
+  }
+  input.addEventListener("change", refresh);
   window.addEventListener("pagehide", reset);
+  window.addEventListener("pageshow", refresh);
 });

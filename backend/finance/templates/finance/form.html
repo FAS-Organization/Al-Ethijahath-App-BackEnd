@@ -3,6 +3,7 @@
 {% block extrahead %}{{ block.super }}
 <script defer src="{% static 'finance/receipt-preview.js' %}"></script>
 <script defer src="{% static 'finance/claim-form.js' %}"></script>
+<script defer src="{% static 'finance/costs.js' %}"></script>
 {% endblock %}
 {% block finance_content %}
 <section class="finance-panel finance-form fin-claim">
@@ -34,6 +35,17 @@
       {% include "finance/claim_field.html" with field=form.job_equipment %}
     </div>
   </fieldset>
+  <fieldset class="fin-claim-group" id="workshop-costs">
+    <legend>Workshop costs (optional)</legend>
+    <p class="fin-help">For maintenance and repairs only. Leave all three blank for a single total.</p>
+    <div class="fin-cost-grid">
+      {% include "finance/claim_field.html" with field=form.parts_cost %}
+      {% include "finance/claim_field.html" with field=form.labour_cost %}
+      {% include "finance/claim_field.html" with field=form.other_cost %}
+    </div>
+    <button type="button" id="use-workshop-total" hidden>Use calculated total</button>
+  </fieldset>
+  <output id="claim-estimate" class="fin-cost-note" data-currency="{{ currency }}"></output>
   <fieldset class="fin-claim-group">
     <legend>Payment</legend>
     <div class="fin-claim-pair">
@@ -45,7 +57,7 @@
     <legend>Receipt</legend>
     {% if form.existing_receipt %}<p class="fin-help">Your current receipt will be kept unless you select new files. New files replace the current set.</p>{% endif %}
     {% include "finance/claim_field.html" with field=form.receipt %}
-    <div id="finance-receipt-preview" hidden><p>Selected image preview</p><img alt="Selected receipt image" style="max-width:100%;max-height:320px"></div>
+    <div id="finance-receipt-preview" hidden></div>
     {% include "finance/claim_field.html" with field=form.missing_receipt_reason %}
   </fieldset>
   <details class="fin-claim-extra" id="fin-claim-extra" open>

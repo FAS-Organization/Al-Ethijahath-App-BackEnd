@@ -7,7 +7,7 @@ from PIL import Image, UnidentifiedImageError
 from django import forms
 from django.utils import timezone
 from .access import eligible_jobs
-from .models import Expense, ExpenseCategory, Reimbursement
+from .models import Expense, ExpenseCategory, Reimbursement, COST_FIELDS, WORKSHOP, plate_key
 
 MAX_RECEIPT = 8 * 1024 * 1024
 FORMATS = {
@@ -94,6 +94,7 @@ class ClaimForm(forms.ModelForm):
             "vendor",
             "litres",
             "odometer",
+            *COST_FIELDS,
             "breakdown",
             "job_equipment",
             "funding",
@@ -169,13 +170,25 @@ class ClaimForm(forms.ModelForm):
             self.add_error("incurred_on", "Expense date cannot be in the future.")
         from .models import Vehicle
 
+        if not self.errors and any(data.get(k) is not None for k in COST_FIELDS):
+            if data.get("category") not in WORKSHOP:
+                raise forms.ValidationError("Only workshop expenses can include a cost breakdown.")
+            for key in COST_FIELDS:
+                data[key] = data[key] or Decimal("0.00")
+            total = sum(data[k] for k in COST_FIELDS)
+            if total != data.get("amount"):
+                self.add_error("amount", f"Enter the workshop total of {total:.2f} or check the breakdown.")
+        if data.get("vehicle_number"):
+            data["vehicle_number"] = plate_key(data["vehicle_number"])
+            if len(data["vehicle_number"]) > 60:
+                self.add_error("vehicle_number", "The vehicle number is too long.")
         if data.get("vehicle"):
             data["vehicle_number"] = data["vehicle"].plate
         elif (
             data.get("vehicle_number")
             and Vehicle.objects.filter(
                 region=self.user.employee.region,
-                plate="".join(data["vehicle_number"].upper().split()),
+                plate=data["vehicle_number"],
             ).exists()
         ):
             self.add_error("vehicle", "Select an active vehicle assigned to you.")

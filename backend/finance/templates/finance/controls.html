@@ -2,6 +2,9 @@
 {% block finance_content %}
 <a class="finance-action" href="{% url 'finance:report' r.pk %}">{{ r }} · Return to report</a>
 <section class="finance-panel finance-form">
+<p><a href="{% url 'finance:create' r.pk 'payroll' %}">Record salary</a> ·
+<a href="{% url 'finance:create' r.pk 'overhead' %}">Operating cost</a> ·
+<a href="{% url 'finance:fleet' r.pk %}">Vehicle expenses</a></p>
 <h2>Service and AMC reconciliation</h2>
 <p>Preview approved work, invoices and actual parts costs. Leave Job ID blank to check this region. Apply records eligible entries and creates alerts for exceptions.</p>
 <form method="post">{% csrf_token %}

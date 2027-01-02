@@ -120,3 +120,20 @@ html[data-theme="dark"] .fin-overview .fin-profit-cards .fin-result-profit stron
 @media (prefers-color-scheme:dark) {
   html[data-theme="auto"] .fin-overview .fin-profit-cards .fin-result-profit strong {color:#79d8ae;}
 }
+
+.fin-cost-grid, #finance-receipt-preview:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 1rem;
+}
+#workshop-costs[hidden], #use-workshop-total[hidden] { display: none; }
+.fin-cost-note:not(:empty) {
+  display: block;
+  padding: .85rem 1rem;
+  background: var(--darkened-bg);
+  border-radius: .6rem;
+  margin-block: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+#finance-receipt-preview figure { margin: 0; overflow-wrap: anywhere; }
+#finance-receipt-preview img { width: 100%; max-height: 14rem; object-fit: contain; }

@@ -18,6 +18,14 @@ class ExpenseCategory(models.TextChoices):
     OTHER = "other", "Other authorized expense"
 
 
+WORKSHOP = ("vehicle_maintenance", "vehicle_repair")
+COST_FIELDS = ("parts_cost", "labour_cost", "other_cost")
+
+
+def plate_key(value):
+    return "".join(value.upper().split())
+
+
 class Expense(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending approval"
@@ -56,6 +64,18 @@ class Expense(models.Model):
         blank=True,
         validators=[MinValueValidator(Decimal("0.01"))],
     )
+    parts_cost = models.DecimalField(
+        max_digits=16, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    labour_cost = models.DecimalField(
+        max_digits=16, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    other_cost = models.DecimalField(
+        max_digits=16, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
     odometer = models.PositiveIntegerField(null=True, blank=True)
     breakdown = models.CharField(
         max_length=250,
@@ -91,10 +111,32 @@ class Expense(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    @property
+    def itemized(self):
+        return any(getattr(self, key) is not None for key in COST_FIELDS)
+
+    @property
+    def fuel_rate(self):
+        if self.category == ExpenseCategory.FUEL and self.litres:
+            return self.amount / self.litres
+        return None
+
     class Meta:
         ordering = ["-created_at", "-pk"]
         permissions = [("submit_staff_expense", "Can submit own staff expenses")]
         constraints = [
+            models.CheckConstraint(
+                name="finance_workshop_total",
+                condition=(
+                    Q(parts_cost__isnull=True, labour_cost__isnull=True, other_cost__isnull=True)
+                    | (
+                        Q(category__in=WORKSHOP)
+                        & Q(parts_cost__isnull=False, labour_cost__isnull=False, other_cost__isnull=False)
+                        & Q(parts_cost__gte=0, labour_cost__gte=0, other_cost__gte=0)
+                        & Q(amount=models.F("parts_cost") + models.F("labour_cost") + models.F("other_cost"))
+                    )
+                ),
+            ),
             models.CheckConstraint(
                 condition=Q(amount__gt=0), name="finance_expense_positive"
             ),

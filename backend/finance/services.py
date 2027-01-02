@@ -22,6 +22,13 @@ def snapshot(expense):
         "employee": expense.employee_id,
         "region": expense.region_id,
         "vehicle_number": expense.vehicle_number,
+        "workshop": {
+            k: str(getattr(expense, k)) for k in ("parts_cost", "labour_cost", "other_cost")
+        } if expense.itemized else None,
+        "litres": str(expense.litres) if expense.litres is not None else None,
+        "odometer": expense.odometer,
+        "vendor": expense.vendor,
+        "breakdown": expense.breakdown,
         "job_equipment": expense.job_equipment_id,
         "funding": expense.funding,
         "payment_method": expense.payment_method,
@@ -265,6 +272,8 @@ def record_reimbursement(user, pk, data):
     expense = manager_expenses(user).select_for_update().get(pk=pk)
     from .controls import guard
 
+    if expense.employee.user_id == user.pk:
+        raise ValidationError("Another manager must record your reimbursement.")
     guard(expense.region, data["paid_on"])
     existing = Reimbursement.objects.filter(
         token=data["token"], expense=expense
@@ -295,7 +304,7 @@ def record_reimbursement(user, pk, data):
         raise ValidationError("Reimbursement exceeds the remaining amount.")
     if method == Reimbursement.Method.CASH:
         reference = next_cash_reference(expense.region, data["paid_on"])
-    elif expense.reimbursements.filter(reference=reference).exists():
+    elif expense.reimbursements.filter(reference__iexact=reference).exists():
         raise ValidationError(
             "This payment reference is already recorded for the claim."
         )

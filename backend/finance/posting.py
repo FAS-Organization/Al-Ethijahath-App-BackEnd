@@ -129,6 +129,8 @@ class Posting(forms.Form):
                     key in ("amount", "quantity", "unit_cost", "basic"),
                     3 if key == "quantity" else 2,
                 )
+            if key == "category" and kind == "overhead":
+                field.widget.attrs["list"] = "operating-categories"
             self.fields[key] = field
         if kind == "earned":
             self.fields["amount"].required = False
